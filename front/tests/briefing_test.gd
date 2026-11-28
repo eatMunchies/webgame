@@ -48,3 +48,36 @@ func test_it_opens_once_per_lobby_until_ready() -> void:
 	card.open_on_joining()
 	assert_bool(card.visible).is_false()
 	assert_bool(Briefing.waiting_on_me()).is_false()
+
+
+func test_a_ticked_box_looks_ticked_at_the_huds_size() -> void:
+	# The HUD's glass theme draws the box 6 pixels wide; a ticked one must
+	# fill its middle, not just change the border's color.
+	var theme := UiTheme.system()
+	var ticked: Image = theme.get_icon("checked", "CheckBox").get_image()
+	var empty: Image = theme.get_icon("unchecked", "CheckBox").get_image()
+	var middle := Vector2i(ticked.get_width() / 2, ticked.get_height() / 2)
+	assert_float(ticked.get_pixelv(middle).a).is_equal(1.0)
+	assert_float(empty.get_pixelv(middle).a).is_equal(0.0)
+
+
+func test_a_tap_ticks_the_ready_box() -> void:
+	var card := briefing()
+	Session.code = "ABC234"
+	Session.me = LobbyPlayer.new()
+	card.open()
+	await await_idle_frame()
+	await await_idle_frame()
+	var box: CheckBox = card._ready_box
+	assert_bool(box.is_visible_in_tree()).is_true()
+	# push_input takes window pixels, not the HUD's units.
+	var at := box.get_viewport().get_final_transform() * box.get_global_rect().get_center()
+	for pressed in [true, false]:
+		var click := InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = pressed
+		click.position = at
+		click.global_position = at
+		box.get_viewport().push_input(click)
+	await await_idle_frame()
+	assert_bool(box.button_pressed).is_true()
