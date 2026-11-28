@@ -109,20 +109,26 @@ func test_a_decided_check_starts_new_words_in_practice() -> void:
 
 
 
-## On a phone the test types through a text box: each change to the box's
-## text comes in whole, and a space finishes the word.
+## On a phone the test types through a hidden text box that keeps everything
+## typed: each change brings the box's whole text, and only what's new types.
 func test_text_box_changes_type_like_keys() -> void:
-	assert_str(check._on_prompt_text("c")).is_equal("c")
-	assert_str(check._on_prompt_text("ca")).is_equal("ca")
+	check._on_box_text("c")
+	check._on_box_text("ca")
 	# A letter taken back.
-	assert_str(check._on_prompt_text("c")).is_equal("c")
-	assert_str(check._on_prompt_text("cat ")).is_equal("")
+	check._on_box_text("c")
+	assert_str(check.current).is_equal("c")
+	check._on_box_text("cat ")
 	assert_array(Array(check.typed)).is_equal(["cat"])
-	# Autocorrect can swap the whole word at once.
-	check._on_prompt_text("dgo")
-	assert_str(check._on_prompt_text("dog ")).is_equal("")
+	assert_str(check.current).is_equal("")
+	# The next letter brings the words before it again; they aren't typed twice.
+	check._on_box_text("cat d")
+	assert_array(Array(check.typed)).is_equal(["cat"])
+	assert_str(check.current).is_equal("d")
+	# Autocorrect can swap letters in the word being typed.
+	check._on_box_text("cat dgo")
+	check._on_box_text("cat dog ")
 	assert_array(Array(check.typed)).is_equal(["cat", "dog"])
 	# The last word finishes itself once it's typed right.
-	assert_str(check._on_prompt_text("sun")).is_equal("")
+	check._on_box_text("cat dog sun")
 	assert_array(Array(check.typed)).is_equal(["cat", "dog", "sun"])
 	assert_array(reported.back()).is_equal([100, true])
