@@ -190,10 +190,14 @@ static func _build_system(u: float) -> Theme:
 static func _check_icon(px: int, checked: bool) -> ImageTexture:
 	var image := Image.create_empty(px, px, false, Image.FORMAT_RGBA8)
 	var edge := maxi(1, px / 8)
+	# The fill sits a little in from the border. A small box (the HUD's, 6
+	# pixels) can only spare one pixel of gap, or there's no fill left and a
+	# ticked box looks like an empty one.
+	var inset := edge * (3 if px >= 16 else 2)
 	for y in px:
 		for x in px:
 			var border := x < edge or y < edge or x >= px - edge or y >= px - edge
-			var inner := x >= edge * 3 and y >= edge * 3 and x < px - edge * 3 and y < px - edge * 3
+			var inner := x >= inset and y >= inset and x < px - inset and y < px - inset
 			if border:
 				image.set_pixel(x, y, Tokens.SYS_ACCENT if checked else Tokens.SYS_DIM)
 			elif checked and inner:
