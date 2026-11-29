@@ -35,6 +35,9 @@ var _practice_letters := 0
 ## On a touch screen, an invisible text box in the test that takes the
 ## on-screen keyboard (see _notification).
 var _keys: LineEdit
+## What that box held the last time it changed. Only the difference is new
+## typing; see _on_box_text.
+var _seen := ""
 
 
 func _ready() -> void:
@@ -133,7 +136,10 @@ func _process(_delta: float) -> void:
 ## and every change typed into it comes here as keys would. The HUD moves the
 ## minigame to the top of a tall screen meanwhile (Session.keyboard_minigame),
 ## above the keyboard. A tap on the test brings the keyboard back if it was
-## put away. An iPhone won't open the keyboard for a box that takes focus on
+## put away. The box is never cleared while it has the keyboard: on the web
+## the phone types into a hidden box on the page that Godot's text only
+## mirrors, so each change brings that box's whole text, and only what
+## differs from the last is new typing. An iPhone won't open the keyboard for a box that takes focus on
 ## its own, only during a tap (the web page's head_include script focuses
 ## Godot's text box again as the finger lifts), so until the first letter
 ## the test says to tap it.
@@ -162,10 +168,14 @@ func _take_keyboard() -> void:
 		_keys.add_theme_font_size_override("font_size", 1)
 		_keys.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 		_keys.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-		_keys.text_changed.connect(func(text: String) -> void: _sync_keys(_on_prompt_text(text)))
-		_keys.text_submitted.connect(func(text: String) -> void: _sync_keys(_on_prompt_text(text + " ")))
+		_keys.text_changed.connect(_on_box_text)
+		_keys.text_submitted.connect(func(_text: String) -> void:
+			space()
+			changed.emit())
 		add_child(_keys)
-	_keys.text = current
+	# Empty as it takes focus, which is when the page's box takes its text.
+	_keys.text = ""
+	_seen = ""
 	_keys.grab_focus()
 	Session.set_keyboard_minigame(true)
 
@@ -177,12 +187,6 @@ func _give_up_keyboard() -> void:
 		Session.set_keyboard_minigame(false)
 
 
-func _sync_keys(text: String) -> void:
-	if _keys.text != text:
-		_keys.text = text
-		_keys.caret_column = text.length()
-
-
 func _gui_input(event: InputEvent) -> void:
 	if _keys != null and is_tap(event):
 		# Taking focus again asks for the keyboard again, even when Godot's
@@ -192,23 +196,24 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 
 
-## Takes what the invisible box holds: the word being typed, and a space
-## (or Enter) after it to finish it. Returns what the box should hold now:
-## the rest of the word being typed.
-func _on_prompt_text(text: String) -> String:
-	var parts := text.split(" ")
-	for i in parts.size():
-		var word := parts[i]
-		if word != current:
-			if word.begins_with(current):
-				type_text(word.substr(current.length()))
-			else:
-				backspace(true)
-				type_text(word)
-		if i < parts.size() - 1:
+## Takes a change to the invisible box's text, which holds everything typed
+## since it took the keyboard: letters taken off the end are backspaces, and
+## what's added after the part that stayed the same is typed, a space (or a
+## new line) finishing a word. A phone's autocorrect swapping letters in the
+## word being typed comes out as backspaces and new letters too.
+func _on_box_text(text: String) -> void:
+	var same := 0
+	while same < mini(_seen.length(), text.length()) and _seen[same] == text[same]:
+		same += 1
+	for i in _seen.length() - same:
+		backspace()
+	for letter in text.substr(same):
+		if letter == " " or letter == "\n":
 			space()
+		else:
+			type_text(letter.to_lower())
+	_seen = text
 	changed.emit()
-	return current
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
