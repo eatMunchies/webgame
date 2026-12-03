@@ -460,7 +460,7 @@ func _update_text() -> void:
 		"passive":
 			title.text = check.title() if check != null else "Practice"
 		"spin":
-			title.text = PIE_TITLE
+			title.text = "success chance"
 	result_label.text = RESULT_TEXT.get(result, "")
 	# A decided check says how it moved the pie.
 	if kind == "skill_check" and result != "" and pie >= 0:
@@ -469,6 +469,7 @@ func _update_text() -> void:
 		var landed := spin_progress() >= 1.0
 		result_label.text = ("success" if spin_success else "missed") if landed else "spinning..."
 		time_left.visible = false
+		title.text = title.text.to_lower()
 		return
 	var status := check.status() if check != null and kind == "skill_check" else ""
 	if result != "" and rolled:
