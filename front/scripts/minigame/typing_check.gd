@@ -53,7 +53,7 @@ func _ready() -> void:
 func hint() -> String:
 	if practice:
 		return "Type the words, Space after each. Nothing rides on this one."
-	return "Type the words, Space after each. Each one right is a 1 in %d chance your action works." % words.size()
+	return "Type the words, Space after each. Get %d of %d right for a good round." % [ceili(words.size() / 2.0), words.size()]
 
 
 func status() -> String:

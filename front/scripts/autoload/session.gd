@@ -145,9 +145,10 @@ func in_game() -> bool:
 	return client.in_game()
 
 
-## Whether the player is busy with a night minigame, and shouldn't walk.
+## Whether the player is busy with a night minigame, or watching their pie
+## spun at the end of the night, and shouldn't walk.
 func in_minigame() -> bool:
-	return client.has_minigame()
+	return client.has_minigame() or not client.spin().is_empty()
 
 
 ## Hosts a new lobby on the server and joins it.

@@ -91,9 +91,11 @@ pub struct Timers {
     /// Each of the Actions stage's rounds. A fight that outlasts its round runs on until a
     /// knockout.
     pub action_round: u64,
-    /// Added to every stage of the night after choosing, for the countdown clients show
-    /// before a skill check or fight, so the stage's own time is all play.
+    /// Added to every minigame stage of the night, for the countdown clients show before a
+    /// skill check or fight, so the stage's own time is all play.
     pub minigame_intro: u64,
+    /// The Spin at the end of the night, while clients spin each player's pie.
+    pub spin: u64,
 }
 
 impl Timers {
@@ -114,6 +116,7 @@ impl Timers {
         roleblock: 8_000,
         action_round: 10_000,
         minigame_intro: MINIGAME_INTRO_MS as u64,
+        spin: 5_000,
     };
 
     /// Short phases for trying the game out by hand. Choosing stays long enough for players
@@ -132,6 +135,7 @@ impl Timers {
         roleblock: 8_000,
         action_round: 10_000,
         minigame_intro: MINIGAME_INTRO_MS as u64,
+        spin: 5_000,
     };
 
     /// Every phase takes the same time, with no countdown before minigames. Handy in tests.
@@ -150,6 +154,7 @@ impl Timers {
             roleblock: ms,
             action_round: ms,
             minigame_intro: 0,
+            spin: ms,
         }
     }
 
@@ -157,6 +162,7 @@ impl Timers {
     pub fn night_stage(&self, stage: NightStage) -> u64 {
         let play = match stage {
             NightStage::Choosing => return self.choosing,
+            NightStage::Spin => return self.spin,
             NightStage::Roleblock => self.roleblock,
             NightStage::Actions { .. } => self.action_round,
         };

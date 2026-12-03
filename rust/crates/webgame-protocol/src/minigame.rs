@@ -2,9 +2,14 @@
 //! state of a fight.
 //!
 //! A skill check is played on the client, which shows it however it likes (a timing dial, a
-//! typing test, ...) and reports the chance it should pass, out of [`MAX_CHANCE`]. The server
-//! rolls once with that chance when the client says it's done, or when the stage ends with the
-//! last chance reported (none counts as 0). Fights are
+//! typing test, ...) and reports how well it went, out of [`MAX_CHANCE`], when the client says
+//! it's done or when the stage ends (none counts as 0). Half or better is a good round.
+//!
+//! Every living player has a success chance for the night, their pie: it starts at
+//! [`PIE_START`] and each skill check moves it [`PIE_STEP`] up for a good round or down for a
+//! bad one. The pie is spun at the end of the night ([`crate::NightStage::Spin`]); an action
+//! that can fail works if it lands in the chance. An attack first has to win its fight, which
+//! doesn't move the pie, and then the attacker's pie is spun too. Fights are
 //! run by the server, since two players have to agree on them: each side sends its moves and
 //! the server sends both the fight as it stands.
 //!
@@ -70,8 +75,14 @@ impl FightMove {
     }
 }
 
-/// A skill check's chance of passing is out of this, so it is a percentage.
+/// A skill check's score, and a pie's chance, are out of this, so they are percentages.
 pub const MAX_CHANCE: u8 = 100;
+/// Every living player's success chance at the start of a night.
+pub const PIE_START: u8 = 50;
+/// How much a good round adds to the pie, and a bad one takes away.
+pub const PIE_STEP: u8 = 10;
+/// A skill check scoring at least this (out of [`MAX_CHANCE`]) is a good round.
+pub const GOOD_ROUND: u8 = 50;
 /// Each fighter starts with this many hits to lose.
 pub const FIGHT_HP: u8 = 3;
 /// A strike's windup is long enough to see coming and guard. A grab is only a little slower,
@@ -92,7 +103,8 @@ pub const GUARD_COOLDOWN_MS: u32 = STRIKE_WINDUP_MS;
 /// How long a strike into a guard, or a missed grab, leaves the attacker unable to act.
 pub const STAGGER_MS: u32 = 2_200;
 /// The night's Actions stage is split into this many rounds, so nobody plays two minigames at
-/// once: all skill checks in the first, and each fight in the first round its players are free.
+/// once: each fight goes in the first round both its players are free, and everyone else plays
+/// a skill check.
 pub const ACTION_ROUNDS: u8 = 2;
 /// How long the countdown before a skill check or fight lasts ("Skill Check", "Fight
 /// starting", then 3, 2, 1). The server adds it to each minigame stage, so it never comes out

@@ -129,7 +129,7 @@ func test_a_wheel_check_reports_each_press_then_waits_for_the_server() -> void:
 	press(true)
 	assert_array(reported).has_size(5)
 	overlay.show_minigame({"kind": "skill_check", "ends_in_ms": 4000, "result": "failed"})
-	assert_str(overlay.result_label.text).contains("failed").contains("3/5")
+	assert_str(overlay.result_label.text).contains("bad round").contains("3/5")
 	assert_bool(overlay.check.practice).is_true()
 	press(true)
 	assert_array(reported).has_size(5)
@@ -471,3 +471,45 @@ func test_practice_carries_on_into_the_next_passive_stage() -> void:
 	overlay.show_minigame({"kind": "passive", "ends_in_ms": 5000})
 	assert_object(overlay.check).is_same(practice)
 	assert_bool(overlay.visible).is_true()
+
+
+func test_the_first_countdown_of_the_night_shows_the_pie() -> void:
+	overlay.intro_seconds = 3.0
+	overlay.set_pie({"chance": 50, "change": 0})
+	overlay.show_minigame({"kind": "skill_check", "ends_in_ms": 8000})
+	assert_bool(overlay.showing_pie_intro()).is_true()
+	# Later countdowns are the plain one: the pie has moved since.
+	overlay.hide_minigame()
+	overlay.set_pie({"chance": 60, "change": 10})
+	overlay.show_minigame({"kind": "skill_check", "ends_in_ms": 8000})
+	assert_bool(overlay.in_intro()).is_true()
+	assert_bool(overlay.showing_pie_intro()).is_false()
+
+
+func test_a_decided_check_says_how_it_moved_the_pie() -> void:
+	overlay.set_pie({"chance": 50, "change": 0})
+	overlay.show_minigame({"kind": "skill_check", "ends_in_ms": 8000})
+	overlay.set_pie({"chance": 60, "change": 10})
+	overlay.show_minigame({"kind": "skill_check", "ends_in_ms": 4000, "result": "passed"})
+	assert_str(overlay.result_label.text).starts_with("good round: success chance 60%")
+
+
+func test_the_spin_turns_and_comes_to_rest() -> void:
+	overlay.show_spin({"chance": 70, "success": false})
+	assert_bool(overlay.visible).is_true()
+	assert_str(overlay.kind).is_equal("spin")
+	assert_str(overlay.result_label.text).is_equal("spinning...")
+	# The next stage's empty spin puts it away.
+	overlay.show_spin({})
+	assert_bool(overlay.visible).is_false()
+
+
+func test_a_spin_lands_on_the_right_side_of_the_slice() -> void:
+	for chance in [0.2, 0.5, 0.8]:
+		for land in [true, false]:
+			for pick in [0.0, 0.5, 1.0]:
+				var turn := ChancePie.landing_turn(chance, land, pick)
+				# The point of the wheel under the pointer, as a share of the way round.
+				var at := fposmod(-turn, TAU) / TAU
+				assert_bool(at < chance).override_failure_message(
+						"chance %s land %s pick %s rested at %s" % [chance, land, pick, at]).is_equal(land)

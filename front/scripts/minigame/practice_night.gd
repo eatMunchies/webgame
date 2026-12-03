@@ -8,18 +8,17 @@ extends Node
 ##
 ## - Choose your action, with no minigame, as players pick targets.
 ## - Roleblocks, Actions 1/2, Actions 2/2: one minigame each. As on the
-##   server, a roleblock's skill check is in Roleblocks and every other
-##   skill check in Actions 1/2; a fight goes in the first action round
-##   you're free. Every other stage is the passive practice game, which
-##   carries on from stage to stage.
+##   server, everyone plays a skill check in every stage except the one
+##   they fight in, and each moves their success chance, the pie: it starts
+##   at 50% and a good round (half or better) adds 10%, a bad one takes 10%.
+## - Spin: the pie is spun, and the action works if it lands in the chance.
 ##
-## A night either has you attacking someone in the first action round (a
-## killing role, so no skill check), or has you doing an action and being
-## attacked: in round 1 if your action was a roleblock, or in round 2 after
-## your skill check. Skill checks are rolled as the server rolls
-## them. Fights run the real fight rules through PracticeFight, against a
-## bot that reacts after a human-ish delay, so it can be beaten. As on the
-## server, a fight runs past its stage until someone is knocked out.
+## A night either has you attacking someone in the first action round, or
+## doing an action and being attacked in it. An attack has to win its fight
+## and then land its spin. Fights run the real fight rules through
+## PracticeFight, against a bot that reacts after a human-ish delay, so it
+## can be beaten. As on the server, a fight runs past its stage until
+## someone is knocked out.
 ##
 ## `start(overlay, -1, true)` plays FIGHT_PRACTICE fights back to back
 ## instead, attacking then defending, for learning the fight.
@@ -50,23 +49,29 @@ const BOT_REACTION_MS := Vector2i(350, 600)
 const BOT_MISS_CHANCE := 0.25
 ## The first stage's title, as GameClient names it.
 const CHOOSING := "Choose your action"
-## The stages after choosing, as GameClient names them.
+## The minigame stages after choosing, as GameClient names them, and the
+## Spin that ends the night.
 const STAGE_TITLES := ["Roleblocks", "Actions 1/2", "Actions 2/2"]
-## The stages a skill check can fall in: roleblocks in the first, every
-## other action in the second.
-const ACTION_STAGES := ["Roleblocks", "Actions 1/2"]
+const SPIN := "Spin"
+## The fight's stage: the first action round.
+const FIGHT_STAGE := "Actions 1/2"
+## How long the Spin lasts, as on the server.
+const SPIN_SECONDS := 5.0
 
 var overlay: MinigameOverlay
 ## Each stage as {title, seconds, kind}: kind is "", "skill_check", "fight"
-## or "passive".
+## or "spin".
 var stages: Array[Dictionary] = []
 var you_attack := false
 ## The stage being played, as an index into `stages`.
 var stage := -1
-## How the night went, for the morning: "passed"/"failed" for the action and
-## "won"/"lost" for the fight, "" if not had.
+## The current stage's skill check, "passed" or "failed" once decided, and
+## the fight's, "won" or "lost", "" if not had.
 var check_result := ""
 var fight_result := ""
+## The success chance tonight, out of 100, and whether the Spin landed in it.
+var pie := GameClient.PIE_START
+var spin_success := false
 ## Fights-only practice: fights back to back, and how many were won.
 var fights_only := false
 var fights_won := 0
@@ -78,21 +83,15 @@ var _chance := 0.0
 var _bot_next_msec := 0
 
 
-## The stages of a night, as {title, seconds, kind}. An attacker fights in
-## the first action round; anyone else gets a skill check in one action
-## stage and is attacked in the first action round they're free.
-static func plan(attacking: bool, rng: RandomNumberGenerator) -> Array[Dictionary]:
-	var check_stage: String = "" if attacking else ACTION_STAGES[rng.randi_range(0, ACTION_STAGES.size() - 1)]
-	var fight_stage := "Actions 2/2" if check_stage == "Actions 1/2" else "Actions 1/2"
+## The stages of a night, as {title, seconds, kind}: a skill check in every
+## minigame stage but the fight's, then the Spin.
+static func plan(_attacking: bool, _rng: RandomNumberGenerator) -> Array[Dictionary]:
 	var night: Array[Dictionary] = [{"title": CHOOSING, "seconds": CHOOSING_SECONDS, "kind": ""}]
 	for title: String in STAGE_TITLES:
-		var kind := "passive"
-		if title == check_stage:
-			kind = "skill_check"
-		elif title == fight_stage:
-			kind = "fight"
+		var kind := "fight" if title == FIGHT_STAGE else "skill_check"
 		var seconds := FIGHT_SECONDS if title.begins_with("Actions") else STAGE_SECONDS
 		night.append({"title": title, "seconds": seconds, "kind": kind})
+	night.append({"title": SPIN, "seconds": SPIN_SECONDS, "kind": "spin"})
 	return night
 
 
@@ -113,9 +112,12 @@ func start(with_overlay: MinigameOverlay, attacking := -1, only_fights := false)
 		stages = plan(you_attack, _rng)
 	# As on the server, every minigame stage gets the countdown on top.
 	for stage_info in stages.slice(0 if fights_only else 1):
-		stage_info["seconds"] += overlay.intro_seconds
+		if stage_info["kind"] != "spin":
+			stage_info["seconds"] += overlay.intro_seconds
 	check_result = ""
 	fight_result = ""
+	pie = GameClient.PIE_START
+	spin_success = false
 	stage = -1
 	overlay.check_reported.connect(_on_check_reported)
 	overlay.fight_move.connect(func(move: String) -> void: _play_you(move))
@@ -156,6 +158,9 @@ func _next_stage() -> void:
 	var ms := int(info["seconds"] * 1000)
 	_stage_ends_msec = Time.get_ticks_msec() + ms
 	stage_started.emit(info["title"], info["seconds"])
+	if stage == 1 and not fights_only:
+		# The minigames begin: the pie starts even.
+		overlay.set_pie({"chance": pie, "change": 0})
 	match info["kind"]:
 		"":
 			hint_changed.emit("Pick your target. Nothing to play yet.")
@@ -163,9 +168,15 @@ func _next_stage() -> void:
 		"fight":
 			_start_fight(ms)
 			return
+		"spin":
+			spin_success = _rng.randf() < pie / 100.0
+			logged.emit("Spun %d%%: %s" % [pie, "success" if spin_success else "missed"])
+			overlay.show_spin({"chance": pie, "success": spin_success})
+			hint_changed.emit("")
+			return
 		"skill_check":
 			_chance = 0.0
-			logged.emit("Your action's skill check")
+			check_result = ""
 	overlay.show_minigame({"kind": info["kind"], "ends_in_ms": ms})
 	hint_changed.emit(overlay.check.hint() if overlay.check != null else "")
 
@@ -191,9 +202,14 @@ func _on_check_reported(chance: float, done: bool) -> void:
 		_decide_check()
 
 
+## A good round (half or better) adds a step to the pie, a bad one takes it.
 func _decide_check() -> void:
-	check_result = "passed" if _rng.randf() < _chance else "failed"
-	logged.emit("Rolled %d%%: %s" % [roundi(_chance * 100), check_result])
+	var good := _chance >= GameClient.GOOD_ROUND / 100.0
+	check_result = "passed" if good else "failed"
+	var before := pie
+	pie = clampi(pie + (GameClient.PIE_STEP if good else -GameClient.PIE_STEP), 0, 100)
+	overlay.set_pie({"chance": pie, "change": pie - before})
+	logged.emit("%s round (%d%%): pie %d%%" % ["Good" if good else "Bad", roundi(_chance * 100), pie])
 	overlay.show_minigame({
 		"kind": "skill_check",
 		"ends_in_ms": maxi(_stage_ends_msec - Time.get_ticks_msec(), 0),
@@ -284,11 +300,12 @@ func _morning() -> void:
 	if fights_only:
 		finished.emit("You won %d of %d fights." % [fights_won, FIGHT_PRACTICE])
 		return
+	overlay.set_pie({})
 	var lines: Array[String] = []
-	if check_result != "":
-		lines.append("Your action %s." % ("worked" if check_result == "passed" else "failed"))
 	if you_attack:
-		lines.append("Your target %s." % ("died" if fight_result == "won" else "survived"))
+		var killed := fight_result == "won" and spin_success
+		lines.append("Your target %s." % ("died" if killed else "survived"))
 	else:
+		lines.append("Your action %s." % ("worked" if spin_success else "failed"))
 		lines.append("You %s." % ("survived the attack" if fight_result == "won" else "were killed"))
 	finished.emit(" ".join(lines))

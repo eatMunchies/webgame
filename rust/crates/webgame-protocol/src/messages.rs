@@ -129,6 +129,18 @@ pub enum ServerMessage {
         slot: PlayerSlot,
         movement: Movement,
     },
+    /// This player's success chance for the night (their pie), out of [`crate::MAX_CHANCE`]:
+    /// at the start of the minigames (`change` 0), and after each skill check (`change` is
+    /// plus or minus [`crate::PIE_STEP`], or less where it hit 0 or 100).
+    Chance {
+        chance: u8,
+        change: i8,
+    },
+    /// The Spin: this player's pie was spun with this chance, and landed in it or not.
+    Spin {
+        chance: u8,
+        success: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

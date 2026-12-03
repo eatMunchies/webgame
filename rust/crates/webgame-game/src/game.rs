@@ -5,10 +5,11 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use webgame_protocol::{
     ACTION_ROUNDS, Accepted, ChatChannel, ChatContext, ChatMessage, ChatSender, DayStage,
-    DeathCause, DeathReport, ErrorCode, GameAction, GameOverInfo, GamePhase, GameStart, JailStatus,
-    MAX_CHAT_LEN, MAX_PLAYERS, MAX_WILL_LEN, MIN_PLAYERS, Minigame, MinigamePlay, MinigameResult,
-    NightAction, NightStage, Notice, PlayerSlot, PlayerSummary, Role, RoleSlot, ServerError,
-    ServerMessage, TRIALS_PER_DAY, TargetRule, TeamMember, UserId, Verdict, VoteEntry,
+    DeathCause, DeathReport, ErrorCode, GOOD_ROUND, GameAction, GameOverInfo, GamePhase, GameStart,
+    JailStatus, MAX_CHANCE, MAX_CHAT_LEN, MAX_PLAYERS, MAX_WILL_LEN, MIN_PLAYERS, Minigame,
+    MinigamePlay, MinigameResult, NightAction, NightStage, Notice, PIE_START, PIE_STEP, PlayerSlot,
+    PlayerSummary, Role, RoleSlot, ServerError, ServerMessage, TRIALS_PER_DAY, TargetRule,
+    TeamMember, UserId, Verdict, VoteEntry,
 };
 
 use crate::check::Check;
@@ -84,8 +85,15 @@ pub struct Game {
     minigames: BTreeMap<PlayerSlot, Play>,
     /// The fights in the current stage of the night.
     duels: Vec<Duel>,
-    /// Tonight's Actions stage minigames, by round, worked out when it starts.
+    /// Tonight's fights, by Actions round, worked out when the first round starts.
     action_rounds: Vec<Vec<Assigned>>,
+    /// Each player's success chance tonight, out of [`MAX_CHANCE`] (see [`PIE_START`]).
+    pies: BTreeMap<PlayerSlot, u8>,
+    /// Who has finished the current stage's skill check.
+    played: BTreeSet<PlayerSlot>,
+    /// How every pie lands at the Spin, instead of at random: for tests and tools that need a
+    /// night to go a known way.
+    fixed_spins: Option<bool>,
     /// The latest time the game has been given, for timing fight views.
     last_tick: u64,
     /// The latest a fight round can run on to, while its fights go on.
@@ -98,13 +106,12 @@ enum Play {
     Check,
     /// An index into the stage's fights.
     Fight(usize),
-    Passive,
 }
 
-/// A minigame that decides something.
+/// A minigame given out for a reason: a fight over an attack. (Skill checks are everyone
+/// else's, so only fights are planned.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Assigned {
-    Check(PlayerSlot),
     Fight {
         attacker: PlayerSlot,
         victim: PlayerSlot,
@@ -114,7 +121,6 @@ enum Assigned {
 impl Assigned {
     fn players(self) -> Vec<PlayerSlot> {
         match self {
-            Assigned::Check(player) => vec![player],
             Assigned::Fight { attacker, victim } => vec![attacker, victim],
         }
     }
@@ -228,6 +234,9 @@ impl Game {
             minigames: BTreeMap::new(),
             duels: Vec::new(),
             action_rounds: Vec::new(),
+            pies: BTreeMap::new(),
+            played: BTreeSet::new(),
+            fixed_spins: None,
             last_tick: now,
             fight_overtime_cap: 0,
         };
@@ -251,6 +260,17 @@ impl Game {
     /// random, for clients with no way to show them. Off unless turned on.
     pub fn allow_rolls(&mut self, allow: bool) {
         self.rolls = allow;
+    }
+
+    /// Makes every pie land in its chance (`Some(true)`), outside it (`Some(false)`), or at
+    /// random as usual (`None`). For tests and tools that need a night to go a known way.
+    pub fn fix_spins(&mut self, spins: Option<bool>) {
+        self.fixed_spins = spins;
+    }
+
+    /// A player's success chance tonight, out of [`MAX_CHANCE`].
+    pub fn pie(&self, slot: PlayerSlot) -> u8 {
+        self.pies.get(&slot).copied().unwrap_or(PIE_START)
     }
 
     pub fn phase(&self) -> &GamePhase {
@@ -325,6 +345,18 @@ impl Game {
         }
         if let Some(result) = &self.result {
             messages.push(ServerMessage::GameOver(result.clone()));
+        }
+        // Their pie, during the night's minigames.
+        if let Some(&chance) = self.pies.get(&slot)
+            && matches!(
+                self.phase,
+                GamePhase::Night {
+                    stage: NightStage::Roleblock | NightStage::Actions { .. },
+                    ..
+                }
+            )
+        {
+            messages.push(ServerMessage::Chance { chance, change: 0 });
         }
         if let Some(play) = self.minigames.get(&slot).copied()
             && !self.minigame_over(slot, play)
@@ -924,6 +956,8 @@ impl Game {
         self.minigames.clear();
         self.duels.clear();
         self.action_rounds.clear();
+        self.pies.clear();
+        self.played.clear();
         self.set_phase(
             GamePhase::Night {
                 night,
@@ -1017,10 +1051,29 @@ impl Game {
         );
         let assigned = match stage {
             NightStage::Choosing => Vec::new(),
-            NightStage::Roleblock => self.planned(night, Stage::Roleblock),
+            NightStage::Spin => {
+                self.minigames.clear();
+                self.duels.clear();
+                self.spin(night, out);
+                return;
+            }
+            NightStage::Roleblock => {
+                // The minigames begin: everyone's pie starts even.
+                for player in self.players.iter().filter(|p| p.alive) {
+                    self.pies.insert(player.slot, PIE_START);
+                    out.push(Outgoing::one(
+                        player.slot,
+                        ServerMessage::Chance {
+                            chance: PIE_START,
+                            change: 0,
+                        },
+                    ));
+                }
+                Vec::new()
+            }
             NightStage::Actions { round } => {
                 if round == 1 {
-                    self.action_rounds = self.schedule_actions(night);
+                    self.action_rounds = self.schedule_fights(night);
                 }
                 self.action_rounds
                     .get(usize::from(round) - 1)
@@ -1030,12 +1083,10 @@ impl Game {
         };
         self.minigames.clear();
         self.duels.clear();
+        self.played.clear();
         self.fight_overtime_cap = self.deadline.unwrap_or(at) + FIGHT_OVERTIME_CAP_MS;
         for assigned in assigned {
             match assigned {
-                Assigned::Check(player) => {
-                    self.minigames.insert(player, Play::Check);
-                }
                 Assigned::Fight { attacker, victim } => {
                     let i = self.duels.len();
                     self.duels.push(Duel::new(attacker, victim));
@@ -1044,8 +1095,9 @@ impl Game {
                 }
             }
         }
+        // Everyone who isn't fighting plays a skill check, which moves their pie.
         for player in self.players.iter().filter(|p| p.alive) {
-            self.minigames.entry(player.slot).or_insert(Play::Passive);
+            self.minigames.entry(player.slot).or_insert(Play::Check);
         }
         let ends_at_ms = self.deadline.unwrap_or(at);
         for (&slot, &play) in &self.minigames {
@@ -1062,40 +1114,40 @@ impl Game {
         }
     }
 
-    /// The skill checks and fights of a stage other than Kill, given the results so far.
-    fn planned(&self, night: u32, stage: Stage) -> Vec<Assigned> {
-        let plan = night::plan(
-            &self.players,
-            &self.night_actions,
-            night,
-            self.jail,
-            &self.results,
-        );
-        let (checks, fights) = plan.stage(stage);
-        fights
+    /// Tonight's actions as the night calculator plans them, with every roleblock failing:
+    /// roleblocks are only decided at the Spin, so until then everyone plays as if they act.
+    fn unblocked_plan(&self, night: u32) -> night::NightPlan {
+        let plan = |results: &night::Results| {
+            night::plan(
+                &self.players,
+                &self.night_actions,
+                night,
+                self.jail,
+                results,
+            )
+        };
+        let mut assumed = night::Results::default();
+        let (roleblocks, _) = plan(&assumed).stage(Stage::Roleblock);
+        for check in roleblocks {
+            assumed.check(check.player, false);
+        }
+        plan(&assumed)
+    }
+
+    /// Spreads tonight's fights over the Actions rounds so nobody plays two at once: each goes
+    /// in the first round where both its players are free. Any that don't fit are decided at
+    /// random, as if rolled.
+    fn schedule_fights(&mut self, night: u32) -> Vec<Vec<Assigned>> {
+        let wanted: Vec<Assigned> = self
+            .unblocked_plan(night)
+            .fights
             .iter()
             .filter(|f| f.attacker != f.victim)
             .map(|f| Assigned::Fight {
                 attacker: f.attacker,
                 victim: f.victim,
             })
-            .chain(checks.iter().map(|c| Assigned::Check(c.player)))
-            .collect()
-    }
-
-    /// Spreads the Actions stage's minigames over its rounds so nobody plays two at once. Every
-    /// action after the roleblocks is played here (the kill, protect and investigate parts of
-    /// the night calculator; see [`night::STAGES`]): all of them resolve together at dawn, so
-    /// none needs another's result first. Skill checks go first, so they all land in round 1
-    /// (each player has at most one); then each fight goes in the first round where both its
-    /// players are free. Any that don't fit are decided at random, as if rolled.
-    fn schedule_actions(&mut self, night: u32) -> Vec<Vec<Assigned>> {
-        let mut wanted: Vec<Assigned> = [Stage::Kill, Stage::Protect, Stage::Investigate]
-            .into_iter()
-            .flat_map(|stage| self.planned(night, stage))
             .collect();
-        // Stable, so fights keep the calculator's order.
-        wanted.sort_by_key(|assigned| matches!(assigned, Assigned::Fight { .. }));
         let rounds = usize::from(ACTION_ROUNDS);
         let mut schedule: Vec<Vec<Assigned>> = vec![Vec::new(); rounds];
         let mut busy: Vec<BTreeSet<PlayerSlot>> = vec![BTreeSet::new(); rounds];
@@ -1107,10 +1159,6 @@ impl Game {
                     busy[r].extend(players);
                     schedule[r].push(assigned);
                 }
-                (None, Assigned::Check(player)) => {
-                    let passed = self.rng.random_bool(ROLL_PASS_CHANCE);
-                    self.results.check(player, passed);
-                }
                 (None, Assigned::Fight { attacker, victim }) => {
                     let won = self.rng.random_bool(FIGHT_ROLL_CHANCE);
                     self.results.fight(attacker, victim, won);
@@ -1120,13 +1168,49 @@ impl Game {
         schedule
     }
 
+    /// The Spin: every pie is spun and each player told how theirs landed. Then tonight's
+    /// actions are decided by them: each skill-checked action works if its player's pie landed
+    /// in its chance, and an attack that won its fight only goes ahead if the attacker's did.
+    fn spin(&mut self, night: u32, out: &mut Vec<Outgoing>) {
+        let plan = self.unblocked_plan(night);
+        // Everyone alive, and anyone else acting tonight (a lynched Jester's haunt).
+        let mut spinning: BTreeSet<PlayerSlot> = self
+            .players
+            .iter()
+            .filter(|p| p.alive)
+            .map(|p| p.slot)
+            .collect();
+        spinning.extend(plan.checks.iter().map(|c| c.player));
+        spinning.extend(plan.fights.iter().map(|f| f.attacker));
+        let mut landed = BTreeMap::new();
+        for slot in spinning {
+            let chance = self.pie(slot);
+            let success = self.fixed_spins.unwrap_or_else(|| {
+                self.rng
+                    .random_bool(f64::from(chance) / f64::from(MAX_CHANCE))
+            });
+            landed.insert(slot, success);
+            out.push(Outgoing::one(slot, ServerMessage::Spin { chance, success }));
+        }
+        for check in &plan.checks {
+            self.results.check(check.player, landed[&check.player]);
+        }
+        for fight in &plan.fights {
+            if let Some(won) = self.results.fought(fight.attacker, fight.victim) {
+                let lands = landed.get(&fight.attacker).copied().unwrap_or(true);
+                self.results
+                    .fight(fight.attacker, fight.victim, won && lands);
+            }
+        }
+    }
+
     /// Ends the stage's minigames: skill checks still going are decided as they stand, and
     /// fights still going (only once a round has run on to its cap) are won by the victim.
     fn close_minigames(&mut self, out: &mut Vec<Outgoing>) {
         let checks: Vec<PlayerSlot> = self
             .minigames
             .iter()
-            .filter(|(slot, play)| **play == Play::Check && self.results.checked(**slot).is_none())
+            .filter(|(slot, play)| **play == Play::Check && !self.played.contains(*slot))
             .map(|(slot, _)| *slot)
             .collect();
         for slot in checks {
@@ -1146,7 +1230,6 @@ impl Game {
     fn minigame_kind(&self, slot: PlayerSlot, play: Play) -> Minigame {
         match play {
             Play::Check => Minigame::SkillCheck,
-            Play::Passive => Minigame::Passive,
             Play::Fight(i) => Minigame::Fight {
                 attacking: self.duels[i].attacker == slot,
             },
@@ -1155,9 +1238,8 @@ impl Game {
 
     fn minigame_over(&self, slot: PlayerSlot, play: Play) -> bool {
         match play {
-            Play::Check => self.results.checked(slot).is_some(),
+            Play::Check => self.played.contains(&slot),
             Play::Fight(i) => self.duels[i].is_over(),
-            Play::Passive => false,
         }
     }
 
@@ -1182,10 +1264,8 @@ impl Game {
             ));
         }
         match (current, play) {
-            // Nothing rides on a passive game, so there is nothing to report.
-            (Play::Passive, MinigamePlay::Roll | MinigamePlay::Check { .. }) => {}
             (Play::Check, MinigamePlay::Roll | MinigamePlay::Check { .. }) => {
-                if self.results.checked(from).is_some() {
+                if self.played.contains(&from) {
                     return Err(error(
                         ErrorCode::NotAllowedNow,
                         "You already played your skill check.",
@@ -1222,28 +1302,43 @@ impl Game {
                     "You're in a fight, not a skill check.",
                 ));
             }
-            (Play::Check | Play::Passive, MinigamePlay::Move(_) | MinigamePlay::Guard(_)) => {
+            (Play::Check, MinigamePlay::Move(_) | MinigamePlay::Guard(_)) => {
                 return Err(error(ErrorCode::BadMessage, "You aren't in a fight."));
             }
         }
         Ok(())
     }
 
-    /// Decides a skill check: from a roll when `rolled` is given, otherwise with the chance it
-    /// has come to (none if it was never played).
+    /// Decides a skill check, and moves the player's pie: a good round (scoring at least
+    /// [`GOOD_ROUND`], or a roll that comes up good when `rolled` is given) adds [`PIE_STEP`],
+    /// a bad one takes it away. A check never played scores nothing.
     fn decide_check(&mut self, slot: PlayerSlot, rolled: Option<bool>, out: &mut Vec<Outgoing>) {
-        let chance = self.checks.remove(&slot).unwrap_or_default().chance();
-        let passed = rolled.unwrap_or_else(|| self.rng.random_bool(chance));
-        self.results.check(slot, passed);
+        let score = self.checks.remove(&slot).unwrap_or_default().chance();
+        let good = rolled.unwrap_or(score >= f64::from(GOOD_ROUND) / f64::from(MAX_CHANCE));
+        self.played.insert(slot);
+        let before = self.pie(slot);
+        let after = if good {
+            before.saturating_add(PIE_STEP).min(MAX_CHANCE)
+        } else {
+            before.saturating_sub(PIE_STEP)
+        };
+        self.pies.insert(slot, after);
         out.push(Outgoing::one(
             slot,
             ServerMessage::MinigameOver {
-                result: if passed {
+                result: if good {
                     MinigameResult::Passed
                 } else {
                     MinigameResult::Failed
                 },
                 rolled: rolled.is_some(),
+            },
+        ));
+        out.push(Outgoing::one(
+            slot,
+            ServerMessage::Chance {
+                chance: after,
+                change: after as i8 - before as i8,
             },
         ));
     }

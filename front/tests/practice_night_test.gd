@@ -8,26 +8,12 @@ func kinds(night: Array[Dictionary]) -> Array:
 	return night.map(func(stage: Dictionary) -> String: return stage["kind"])
 
 
-func test_an_attacker_fights_in_the_first_round_with_no_skill_check() -> void:
-	var night := PracticeNight.plan(true, RandomNumberGenerator.new())
-	assert_array(kinds(night)).is_equal(["", "passive", "fight", "passive"])
-	assert_str(night[2]["title"]).is_equal("Actions 1/2")
-
-
-func test_anyone_else_gets_one_skill_check_and_one_fight() -> void:
-	var rng := RandomNumberGenerator.new()
-	for seed_value in 30:
-		rng.seed = seed_value
-		var night := PracticeNight.plan(false, rng)
-		var found := kinds(night)
-		assert_int(found.count("skill_check")).is_equal(1)
-		assert_int(found.count("fight")).is_equal(1)
-		var check: String = night[found.find("skill_check")]["title"]
-		assert_array(PracticeNight.ACTION_STAGES).contains([check])
-		var fight: String = night[found.find("fight")]["title"]
-		assert_str(fight).starts_with("Actions")
-		# The fight never lands in the stage the skill check is in.
-		assert_str(fight).is_not_equal(check)
+func test_a_night_is_skill_checks_round_a_fight_then_the_spin() -> void:
+	for attacking in [true, false]:
+		var night := PracticeNight.plan(attacking, RandomNumberGenerator.new())
+		assert_array(kinds(night)).is_equal(["", "skill_check", "fight", "skill_check", "spin"])
+		assert_str(night[2]["title"]).is_equal("Actions 1/2")
+		assert_str(night[4]["title"]).is_equal("Spin")
 
 
 func test_a_practice_fight_lands_a_strike_after_its_windup() -> void:

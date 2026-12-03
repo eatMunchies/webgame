@@ -38,6 +38,13 @@ pub struct State {
     /// This player's minigame in the current stage of the night. Between stages it's the last
     /// stage's, until the next one's arrives.
     pub minigame: Option<CurrentMinigame>,
+    /// This player's success chance tonight (their pie), out of 100, once the minigames have
+    /// begun; None outside them.
+    pub pie: Option<u8>,
+    /// How the last round changed the pie: plus or minus a step, or 0 when it started.
+    pub pie_change: i8,
+    /// How the pie landed at the Spin: its chance and whether it landed in it.
+    pub spin: Option<(u8, bool)>,
     /// The roles of players whose role is public: the dead (revealed when they died) and,
     /// once the game is over, everyone.
     pub revealed: BTreeMap<PlayerSlot, Role>,
@@ -96,6 +103,9 @@ impl Default for State {
             positions: BTreeMap::new(),
             choices: Choices::default(),
             minigame: None,
+            pie: None,
+            pie_change: 0,
+            spin: None,
             revealed: BTreeMap::new(),
             votes: Vec::new(),
             votes_needed: 0,
@@ -180,6 +190,7 @@ impl State {
                     NightStage::Choosing => "Choosing".to_string(),
                     NightStage::Roleblock => "Roleblocks".to_string(),
                     NightStage::Actions { round } => format!("Actions {round}/{ACTION_ROUNDS}"),
+                    NightStage::Spin => "Spin".to_string(),
                 };
                 format!("Night {night} {stage}")
             }
@@ -413,6 +424,19 @@ impl State {
                 if changed && !same_night {
                     self.minigame = None;
                     self.votes.clear();
+                    self.pie = None;
+                    self.pie_change = 0;
+                    self.spin = None;
+                }
+                // The Spin has no minigame; the pie is spun instead.
+                if matches!(
+                    phase,
+                    GamePhase::Night {
+                        stage: NightStage::Spin,
+                        ..
+                    }
+                ) {
+                    self.minigame = None;
                 }
                 self.phase = phase;
                 self.ends_at_ms = ends_at_ms;
@@ -511,8 +535,10 @@ impl State {
                     rolled: false,
                 });
                 match game {
+                    // The app shows the game, and its chance line says how it went.
+                    Minigame::SkillCheck if self.app => Vec::new(),
                     Minigame::SkillCheck => {
-                        vec!["* Skill check! Your night action only works if you pass.".into()]
+                        vec!["* Skill check! Play it well to raise your success chance.".into()]
                     }
                     Minigame::Fight { attacking: true } => {
                         vec!["* Fight! Win it for your attack to reach your target.".into()]
@@ -534,16 +560,41 @@ impl State {
                     minigame.result = Some(result);
                     minigame.rolled = rolled;
                 }
+                if self.app && matches!(result, MinigameResult::Passed | MinigameResult::Failed) {
+                    return Vec::new();
+                }
                 let line = match result {
-                    MinigameResult::Passed => "* You passed the skill check.",
-                    MinigameResult::Failed => {
-                        "* You failed the skill check. Your action won't work tonight."
-                    }
+                    MinigameResult::Passed => "* A good round.",
+                    MinigameResult::Failed => "* A bad round.",
                     MinigameResult::Won => "* You won the fight.",
                     MinigameResult::Lost => "* You lost the fight.",
                 };
                 let rolled = if rolled { " (rolled)" } else { "" };
                 vec![format!("{line}{rolled}")]
+            }
+            ServerMessage::Chance { chance, change } => {
+                self.pie = Some(chance);
+                self.pie_change = change;
+                if change == 0 {
+                    vec![format!(
+                        "* Ability success chance: {chance}%. Perform well in the minigames to improve it!"
+                    )]
+                } else {
+                    vec![format!(
+                        "* Your success chance is now {chance}% ({change:+}%)."
+                    )]
+                }
+            }
+            ServerMessage::Spin { chance, success } => {
+                self.spin = Some((chance, success));
+                // The app spins the wheel, which would give away where it lands.
+                if self.app {
+                    return Vec::new();
+                }
+                vec![format!(
+                    "* The wheel spins at {chance}%... {}",
+                    if success { "success." } else { "it misses." }
+                )]
             }
         }
     }
@@ -562,6 +613,9 @@ impl State {
         self.jail = JailStatus::Free;
         self.choices = Choices::default();
         self.minigame = None;
+        self.pie = None;
+        self.pie_change = 0;
+        self.spin = None;
         self.revealed.clear();
         self.votes.clear();
         self.votes_needed = 0;

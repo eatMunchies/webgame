@@ -228,9 +228,16 @@ async fn four_players_play_a_whole_game() {
         .await;
 
     let results = futures_util::future::join_all(clients.into_iter().map(play)).await;
-    // With nobody but the Mafioso acting, it kills whenever it wins the roll, and wins.
+    // Nobody but the Mafioso acts, so the Town can't win: a kill needs the fight and then
+    // the Mafioso's pie, so the Mafia wins or the quiet nights end it in a draw. Everyone sees
+    // the same ending.
+    let outcome = results[0].1.outcome;
+    assert!(
+        matches!(outcome, Outcome::Mafia | Outcome::Draw),
+        "{outcome:?}"
+    );
     for (_, result) in &results {
-        assert_eq!(result.outcome, Outcome::Mafia);
+        assert_eq!(result.outcome, outcome);
     }
     let rolled = results.iter().any(|(client, _)| {
         client.seen.iter().any(|m| {
