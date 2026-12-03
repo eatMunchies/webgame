@@ -80,7 +80,8 @@ const RESULT_TEXT := {
 	"won": "confrontation won",
 	"lost": "confrontation lost",
 }
-## The first countdown of the night, over the pie.
+## The first countdown of the night, over the pie. Written as they are,
+## not in the machine's lower case: they're the night's headline.
 const PIE_TITLE := "Ability Success Chance"
 const PIE_HINT := "Perform well in the mini games to improve!"
 ## How long the wheel turns at the Spin before it comes to rest.
@@ -551,11 +552,11 @@ func _draw_pie_intro() -> void:
 	var size := canvas.size
 	var radius := minf(size.x, size.y) * 0.22
 	var center := Vector2(size.x / 2, size.y * 0.5)
-	_draw_centered(Fonts.MONO_BOLD, PIE_TITLE.to_lower(), Vector2(center.x, center.y - radius - 12),
+	_draw_centered(Fonts.MONO_BOLD, PIE_TITLE, Vector2(center.x, center.y - radius - 12),
 			Tokens.TYPE_MONO + 1, Tokens.SYS_ACCENT)
 	ChancePie.draw(canvas, center, radius, pie / 100.0)
 	_draw_centered(Fonts.MONO_BOLD, "%d%%" % pie, center, Tokens.TYPE_MONO + 1, Tokens.SYS_BG)
-	_draw_centered(Fonts.MONO, PIE_HINT.to_lower(), Vector2(center.x, center.y + radius + 9),
+	_draw_centered(Fonts.MONO, PIE_HINT, Vector2(center.x, center.y + radius + 9),
 			Tokens.TYPE_MONO_SMALL, Tokens.SYS_DIM)
 	var second := maxi(ceili(_intro_left()), 1)
 	_draw_centered(Fonts.MONO, str(second), Vector2(center.x, center.y + radius + 18),
