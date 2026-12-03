@@ -71,6 +71,15 @@ impl GameClient {
     /// adds it to each night stage, so the overlay shows it without taking from the play time.
     #[constant]
     const MINIGAME_INTRO_MS: i64 = MINIGAME_INTRO_MS as i64;
+    /// Every living player's success chance at the start of a night's minigames, out of 100.
+    #[constant]
+    const PIE_START: i64 = webgame_protocol::PIE_START as i64;
+    /// How much a good round adds to the success chance, and a bad one takes away.
+    #[constant]
+    const PIE_STEP: i64 = webgame_protocol::PIE_STEP as i64;
+    /// A skill check scoring at least this, out of 100, is a good round.
+    #[constant]
+    const GOOD_ROUND: i64 = webgame_protocol::GOOD_ROUND as i64;
     /// How long a guard stays up after it's raised, in milliseconds.
     #[constant]
     const GUARD_MS: i64 = GUARD_MS as i64;
@@ -551,6 +560,7 @@ impl GameClient {
                     NightStage::Choosing => "Choose your action".to_string(),
                     NightStage::Roleblock => "Roleblocks".to_string(),
                     NightStage::Actions { round } => format!("Actions {round}/{ACTION_ROUNDS}"),
+                    NightStage::Spin => "Spin".to_string(),
                 };
                 (format!("Night {night}"), stage)
             }
@@ -639,6 +649,33 @@ impl GameClient {
     #[func]
     fn help_text(&self) -> GString {
         HELP.into()
+    }
+
+    /// This player's success chance tonight (their pie), once the night's minigames have begun:
+    /// `chance` (0 to 100) and `change` (how the last round moved it: plus or minus a step, or 0
+    /// when it started). An empty Dictionary outside the minigames.
+    #[func]
+    fn pie(&self) -> VarDictionary {
+        match self.state.pie {
+            Some(chance) => vdict! {
+                "chance" => i64::from(chance),
+                "change" => i64::from(self.state.pie_change),
+            },
+            None => VarDictionary::new(),
+        }
+    }
+
+    /// How this player's pie landed at the Spin, the end of the night: `chance` (0 to 100) and
+    /// `success` (whether it landed in it). An empty Dictionary until then.
+    #[func]
+    fn spin(&self) -> VarDictionary {
+        match self.state.spin {
+            Some((chance, success)) => vdict! {
+                "chance" => i64::from(chance),
+                "success" => success,
+            },
+            None => VarDictionary::new(),
+        }
     }
 
     /// The player's minigame in this stage of the night, or an empty Dictionary when they have
@@ -828,6 +865,8 @@ impl GameClient {
             ServerMessage::Minigame { .. }
                 | ServerMessage::Fight(_)
                 | ServerMessage::MinigameOver { .. }
+                | ServerMessage::Chance { .. }
+                | ServerMessage::Spin { .. }
         );
         if matches!(message, ServerMessage::Fight(_)) {
             self.fight_received_at = Time::singleton().get_ticks_msec();

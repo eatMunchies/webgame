@@ -491,7 +491,7 @@ mod tests {
             result: MinigameResult::Passed,
             rolled: true,
         });
-        assert_eq!(lines, ["* You passed the skill check. (rolled)"]);
+        assert_eq!(lines, ["* A good round. (rolled)"]);
         let minigame = state.minigame.clone().unwrap();
         assert_eq!(minigame.result, Some(MinigameResult::Passed));
         assert_eq!(minigame.ends_at_ms, 9);
@@ -515,6 +515,35 @@ mod tests {
             Some(Minigame::Passive)
         );
         assert!(state.clock(0).starts_with("Night 1 Actions 2/2"));
+        // The pie and how it moves, then the Spin, which has no minigame.
+        let lines = state.apply(ServerMessage::Chance {
+            chance: 60,
+            change: 10,
+        });
+        assert_eq!(lines, ["* Your success chance is now 60% (+10%)."]);
+        assert_eq!((state.pie, state.pie_change), (Some(60), 10));
+        at(
+            &mut state,
+            GamePhase::Night {
+                night: 1,
+                stage: NightStage::Spin,
+            },
+        );
+        assert_eq!(state.minigame, None);
+        state.apply(ServerMessage::Spin {
+            chance: 60,
+            success: true,
+        });
+        assert_eq!(state.spin, Some((60, true)));
+        // Morning clears it all.
+        at(
+            &mut state,
+            GamePhase::Day {
+                day: 1,
+                stage: webgame_protocol::DayStage::Morning,
+            },
+        );
+        assert_eq!((state.pie, state.spin), (None, None));
     }
 
     #[test]

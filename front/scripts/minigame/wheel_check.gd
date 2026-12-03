@@ -36,7 +36,7 @@ func _ready() -> void:
 func hint() -> String:
 	if practice:
 		return "Press Space or tap when the needle is in the gold zone. Nothing rides on this one; keep the streak going."
-	return "Press Space or tap when the needle is in the gold zone, %d times. Each hit is a 1 in %d chance your action works." % [presses, presses]
+	return "Press Space or tap when the needle is in the gold zone, %d times. Hit %d or more for a good round." % [presses, ceili(presses / 2.0)]
 
 
 func status() -> String:

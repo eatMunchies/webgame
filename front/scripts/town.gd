@@ -219,7 +219,14 @@ func _add_minigame_overlay() -> void:
 
 
 func _on_session_minigame_changed() -> void:
-	_minigame.show_minigame(Session.client.minigame())
+	_minigame.set_pie(Session.client.pie())
+	var info: Dictionary = Session.client.minigame()
+	var spin: Dictionary = Session.client.spin()
+	# The Spin has no minigame: the overlay spins the pie instead.
+	if info.is_empty() and not spin.is_empty():
+		_minigame.show_spin(spin)
+	else:
+		_minigame.show_minigame(info)
 
 
 func _process(delta: float) -> void:

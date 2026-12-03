@@ -7,8 +7,8 @@ use webgame_game::{Audience, Game, Input, Outgoing, Seat, Timers};
 use webgame_protocol::{
     ACTION_ROUNDS, ChatChannel, ChatSender, DayStage, DeathCause, ErrorCode, FIGHT_HP, FightMove,
     GameAction, GamePhase, MAX_CHANCE, Minigame, MinigamePlay, MinigameResult, NightAction,
-    NightStage, Notice, Outcome, PlayerSlot, Role, STRIKE_WINDUP_MS, ServerMessage, UserId,
-    Verdict,
+    NightStage, Notice, Outcome, PIE_START, PIE_STEP, PlayerSlot, Role, STRIKE_WINDUP_MS,
+    ServerMessage, UserId, Verdict,
 };
 
 /// Every phase lasts one second, except action rounds, which leave time for a knockout.
@@ -61,7 +61,11 @@ impl Table {
     }
 
     fn seeded(roles: &[Role], seed: u64) -> Self {
-        let (game, log) = Game::with_roles(seats(roles.len()), roles, seed, timers(), 0).unwrap();
+        let (mut game, log) =
+            Game::with_roles(seats(roles.len()), roles, seed, timers(), 0).unwrap();
+        // Every pie lands in its chance, so a night goes the way its minigames went; tests of
+        // the spin itself say otherwise.
+        game.fix_spins(Some(true));
         Table { game, now: 0, log }
     }
 
@@ -212,6 +216,7 @@ fn phases_go_day_zero_then_night_one_then_day_one() {
     assert_eq!(table.game.phase(), &night(1, NightStage::Choosing));
     let mut stages = vec![NightStage::Roleblock];
     stages.extend((1..=ACTION_ROUNDS).map(|round| NightStage::Actions { round }));
+    stages.push(NightStage::Spin);
     for stage in stages {
         table.next_phase();
         assert_eq!(table.game.phase(), &night(1, stage));
@@ -761,7 +766,7 @@ fn minigames_by_stage(table: &mut Table) -> Vec<(GamePhase, Vec<(u8, Minigame)>)
     let mut stages = Vec::new();
     while table.game.phase().is_night() {
         let given = table.next_stage();
-        if table.game.phase().is_night() {
+        if table.game.phase().is_night() && !given.is_empty() {
             stages.push((table.game.phase().clone(), given));
         }
     }
@@ -780,7 +785,7 @@ fn over(table: &Table, n: u8) -> Vec<(MinigameResult, bool)> {
 }
 
 #[test]
-fn every_living_player_gets_one_minigame_a_stage() {
+fn every_living_player_plays_every_stage_and_fights_go_first() {
     let mut table = Table::new(&[
         Role::Mafioso,
         Role::Escort,
@@ -796,54 +801,57 @@ fn every_living_player_gets_one_minigame_a_stage() {
     table.act(3, target(0));
     let stages = minigames_by_stage(&mut table);
     assert_eq!(stages.len(), 1 + usize::from(ACTION_ROUNDS));
-    let only = |given: &[(u8, Minigame)]| -> Vec<(u8, Minigame)> {
-        given
-            .iter()
-            .filter(|(_, game)| *game != Minigame::Passive)
-            .copied()
-            .collect()
-    };
     for (_, given) in &stages {
         assert_eq!(given.len(), 5, "everyone plays something every stage");
     }
-    // Roleblocks first; then every other skill check at once. The Sheriff is busy with theirs
-    // in round 1, so the Mafioso's fight with them waits for round 2.
-    assert_eq!(only(&stages[0].1), [(1, Minigame::SkillCheck)]);
-    assert_eq!(
-        only(&stages[1].1),
-        [(2, Minigame::SkillCheck), (3, Minigame::SkillCheck)]
+    let checks = |given: &[(u8, Minigame)]| -> Vec<u8> {
+        given
+            .iter()
+            .filter(|(_, game)| *game == Minigame::SkillCheck)
+            .map(|(n, _)| *n)
+            .collect()
+    };
+    // Everyone plays a skill check, except the Mafioso and the Sheriff, who fight in the
+    // first round they're both free.
+    assert_eq!(checks(&stages[0].1), [0, 1, 2, 3, 4]);
+    assert_eq!(checks(&stages[1].1), [1, 2, 4]);
+    assert!(
+        stages[1]
+            .1
+            .contains(&(0, Minigame::Fight { attacking: true }))
     );
-    assert_eq!(
-        only(&stages[2].1),
-        [
-            (0, Minigame::Fight { attacking: true }),
-            (3, Minigame::Fight { attacking: false })
-        ]
+    assert!(
+        stages[1]
+            .1
+            .contains(&(3, Minigame::Fight { attacking: false }))
     );
+    assert_eq!(checks(&stages[2].1), [0, 1, 2, 3, 4]);
 }
 
 #[test]
-fn unplayed_minigames_fail_and_spare_the_victim() {
+fn unplayed_minigames_are_bad_rounds_and_spare_the_victim() {
     let mut table = Table::new(&[Role::Mafioso, Role::Sheriff, Role::Doctor, Role::Lookout]);
+    table.game.fix_spins(Some(false));
     table.until_night();
     table.act(0, GameAction::Night(Some(NightAction::Target(slot(1)))));
     table.act(1, GameAction::Night(Some(NightAction::Target(slot(0)))));
     table.log.clear();
     table.until_dawn();
     assert!(table.game.player(slot(1)).unwrap().alive);
-    assert_eq!(over(&table, 0), [(MinigameResult::Lost, false)]);
+    let failed = (MinigameResult::Failed, false);
+    assert_eq!(
+        over(&table, 0),
+        [failed, (MinigameResult::Lost, false), failed]
+    );
     assert_eq!(
         over(&table, 1),
-        [
-            (MinigameResult::Failed, false),
-            (MinigameResult::Won, false)
-        ]
+        [failed, (MinigameResult::Won, false), failed]
     );
     let sheriff_learned = table
         .seen_by(1)
         .into_iter()
         .any(|m| matches!(m, ServerMessage::Notices(n) if n.iter().any(|n| matches!(n, Notice::SheriffResult { .. }))));
-    assert!(!sheriff_learned, "a failed check learns nothing");
+    assert!(!sheriff_learned, "a missed spin learns nothing");
 }
 
 #[test]
@@ -878,6 +886,7 @@ fn a_fight_runs_past_its_round_until_a_knockout() {
     table.act(0, GameAction::Night(Some(NightAction::Target(slot(2)))));
     table.next_stage();
     table.next_stage(); // Kill, round 1
+    table.log.clear();
     let round_end = table.game.deadline().unwrap();
     table.now = round_end;
     let out = table.game.tick(table.now);
@@ -966,7 +975,7 @@ fn a_skill_check_is_decided_once_done() {
     assert_eq!(
         table.try_act(2, check(MAX_CHANCE, true)),
         Ok(()),
-        "passive games report nothing"
+        "everyone's skill check counts"
     );
     table.log.clear();
     assert_eq!(
@@ -999,15 +1008,7 @@ fn rolls_are_only_for_servers_that_allow_them() {
     let mut table = Table::new(&[Role::Mafioso, Role::Sheriff, Role::Doctor, Role::Lookout]);
     table.until_night();
     table.act(0, GameAction::Night(Some(NightAction::Target(slot(1)))));
-    table.until(|p| {
-        matches!(
-            p,
-            GamePhase::Night {
-                stage: NightStage::Actions { .. },
-                ..
-            }
-        )
-    });
+    table.until(|p| *p == night(1, NightStage::Roleblock));
     assert_eq!(
         table.try_act(0, roll.clone()),
         Err(ErrorCode::NotAllowedNow)
@@ -1018,18 +1019,14 @@ fn rolls_are_only_for_servers_that_allow_them() {
     table.until_night();
     table.act(0, GameAction::Night(Some(NightAction::Target(slot(1)))));
     table.act(1, GameAction::Night(Some(NightAction::Target(slot(0)))));
-    // The Sheriff plays their skill check in round 1, and rolls it.
-    table.until(|p| *p == night(1, NightStage::Actions { round: 1 }));
+    // Everyone plays a skill check in the first stage; the Sheriff rolls theirs.
+    table.until(|p| *p == night(1, NightStage::Roleblock));
     table.log.clear();
     table.act(1, roll.clone());
     assert!(matches!(over(&table, 1)[..], [(_, true)]));
-    // Rolling a passive game does nothing.
-    table.act(2, roll.clone());
-    assert!(over(&table, 2).is_empty());
 
-    // That kept them busy, so their fight is in round 2. The victim rolls; the fight is
-    // decided for both of them.
-    table.until(|p| *p == night(1, NightStage::Actions { round: 2 }));
+    // The fight is in round 1. The victim rolls; the fight is decided for both of them.
+    table.until(|p| *p == night(1, NightStage::Actions { round: 1 }));
     table.log.clear();
     table.act(1, roll.clone());
     let attacker = over(&table, 0);
@@ -1040,6 +1037,7 @@ fn rolls_are_only_for_servers_that_allow_them() {
     // The other fighter rolling too changes nothing.
     table.act(0, roll);
     assert_eq!(over(&table, 0).len(), 1);
+    // Every spin lands, so the attack goes ahead if the fight was won.
     let sheriff_died = attacker[0].0 == MinigameResult::Won;
 
     table.until_dawn();
@@ -1076,46 +1074,127 @@ fn a_reconnecting_player_gets_their_minigame_back() {
     );
 }
 
-/// How often a check passes when the stage ends on it after it last reported `chance`, if
-/// anything, out of many nights with different seeds.
-fn pass_rate(chance: Option<u8>) -> f64 {
+/// The pie changes a player was told of, in order.
+fn chances(table: &Table, n: u8) -> Vec<(u8, i8)> {
+    table
+        .seen_by(n)
+        .into_iter()
+        .filter_map(|m| match m {
+            ServerMessage::Chance { chance, change } => Some((*chance, *change)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_good_round_adds_to_the_pie_and_a_bad_one_takes_away() {
+    let mut table = Table::new(&[Role::Mafioso, Role::Sheriff, Role::Doctor, Role::Lookout]);
+    table.until_night();
+    table.act(1, GameAction::Night(Some(NightAction::Target(slot(0)))));
+    table.log.clear();
+    table.next_stage(); // Roleblock: the pie starts even
+    assert_eq!(chances(&table, 1), [(PIE_START, 0)]);
+    table.act(1, check(MAX_CHANCE, true));
+    let up = PIE_START + PIE_STEP;
+    assert_eq!(chances(&table, 1).last(), Some(&(up, PIE_STEP as i8)));
+    table.next_stage(); // Actions 1: half is still a good round
+    table.act(1, check(50, true));
+    let up2 = up + PIE_STEP;
+    assert_eq!(chances(&table, 1).last(), Some(&(up2, PIE_STEP as i8)));
+    table.next_stage(); // Actions 2: never played, so a bad round when the stage ends
+    table.next_stage();
+    assert_eq!(
+        chances(&table, 1).last(),
+        Some(&(up2 - PIE_STEP, -(PIE_STEP as i8)))
+    );
+    assert_eq!(table.game.pie(slot(1)), up2 - PIE_STEP);
+}
+
+#[test]
+fn every_pie_is_spun_and_decides_the_action() {
+    for lands in [true, false] {
+        let mut table = Table::new(&[Role::Mafioso, Role::Sheriff, Role::Doctor, Role::Lookout]);
+        table.game.fix_spins(Some(lands));
+        table.until_night();
+        table.act(1, GameAction::Night(Some(NightAction::Target(slot(0)))));
+        table.log.clear();
+        table.until(|p| *p == night(1, NightStage::Spin));
+        for n in 0..4 {
+            let spins: Vec<_> = table
+                .seen_by(n)
+                .into_iter()
+                .filter(|m| matches!(m, ServerMessage::Spin { .. }))
+                .collect();
+            assert_eq!(spins.len(), 1, "everyone's pie is spun");
+        }
+        table.until_dawn();
+        let learned = table
+            .seen_by(1)
+            .into_iter()
+            .any(|m| matches!(m, ServerMessage::Notices(n) if n.iter().any(|n| matches!(n, Notice::SheriffResult { .. }))));
+        assert_eq!(learned, lands);
+    }
+}
+
+#[test]
+fn a_spin_lands_about_as_often_as_its_chance() {
     const NIGHTS: u64 = 200;
-    let mut passed = 0;
+    let mut landed = 0;
     for seed in 0..NIGHTS {
         let mut table = Table::seeded(
             &[Role::Mafioso, Role::Sheriff, Role::Doctor, Role::Lookout],
             seed,
         );
+        table.game.fix_spins(None);
         table.until_night();
-        table.act(1, GameAction::Night(Some(NightAction::Target(slot(0)))));
-        table.until(|p| *p == night(1, NightStage::Actions { round: 1 }));
         table.log.clear();
-        if let Some(chance) = chance {
-            table.act(1, check(MAX_CHANCE, false));
-            table.act(1, check(chance, false));
+        // Three good rounds: 80%.
+        for _ in 0..3 {
+            table.next_stage();
+            table.act(1, check(MAX_CHANCE, true));
         }
-        table.next_stage();
-        if over(&table, 1) == [(MinigameResult::Passed, false)] {
-            passed += 1;
+        table.until(|p| *p == night(1, NightStage::Spin));
+        if table.seen_by(1).contains(&&ServerMessage::Spin {
+            chance: 80,
+            success: true,
+        }) {
+            landed += 1;
         }
     }
-    passed as f64 / NIGHTS as f64
+    let rate = landed as f64 / NIGHTS as f64;
+    assert!((0.7..0.9).contains(&rate), "an 80% pie landed {rate}");
 }
 
 #[test]
-fn a_skill_check_passes_with_the_last_chance_it_reported() {
-    assert_eq!(pass_rate(None), 0.0, "reporting nothing fails");
-    assert_eq!(pass_rate(Some(0)), 0.0);
-    let sixty = pass_rate(Some(60));
-    assert!((0.45..0.75).contains(&sixty), "60% passed {sixty}");
-    // A full chance always passes.
+fn an_attacker_who_wins_the_fight_still_needs_their_spin() {
     let mut table = Table::new(&[Role::Mafioso, Role::Sheriff, Role::Doctor, Role::Lookout]);
+    table.game.fix_spins(Some(false));
     table.until_night();
-    table.act(1, GameAction::Night(Some(NightAction::Target(slot(0)))));
-    table.until(|p| *p == night(1, NightStage::Actions { round: 1 }));
-    table.log.clear();
-    table.act(1, check(MAX_CHANCE, true));
-    assert_eq!(over(&table, 1), [(MinigameResult::Passed, false)]);
+    table.act(0, GameAction::Night(Some(NightAction::Target(slot(2)))));
+    table.succeed_tonight();
+    assert!(over(&table, 0).contains(&(MinigameResult::Won, false)));
+    assert!(table.game.player(slot(2)).unwrap().alive);
+}
+
+#[test]
+fn a_roleblock_lands_at_dawn_and_its_target_plays_on() {
+    let mut table = Table::new(&[Role::Mafioso, Role::Escort, Role::Sheriff, Role::Doctor]);
+    table.until_night();
+    table.act(1, GameAction::Night(Some(NightAction::Target(slot(2)))));
+    table.act(2, GameAction::Night(Some(NightAction::Target(slot(0)))));
+    let stages = minigames_by_stage(&mut table);
+    for (_, given) in &stages {
+        assert!(
+            given.contains(&(2, Minigame::SkillCheck)),
+            "the Sheriff plays every stage"
+        );
+    }
+    table.until_dawn();
+    let learned = table
+        .seen_by(2)
+        .into_iter()
+        .any(|m| matches!(m, ServerMessage::Notices(n) if n.iter().any(|n| matches!(n, Notice::SheriffResult { .. }))));
+    assert!(!learned, "roleblocked at dawn");
 }
 
 #[test]
@@ -1134,5 +1213,10 @@ fn minigame_stages_add_the_countdown_and_choosing_does_not() {
     assert_eq!(
         Timers::uniform(1_000).night_stage(NightStage::Actions { round: 1 }),
         1_000
+    );
+    assert_eq!(
+        fast.night_stage(NightStage::Spin),
+        fast.spin,
+        "no countdown before the spin"
     );
 }

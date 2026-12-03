@@ -20,21 +20,22 @@
 //!
 //! # Minigames
 //!
-//! Each action that goes ahead is played out as a minigame during the night. The game plays
-//! the [`Stage::Roleblock`] minigames first, then everything else together over the protocol's
-//! Actions rounds (see `Game::schedule_actions`); [`STAGES`] is the order [`plan`] reads results
-//! in. Direct attacks (the Mafia's kill, a Serial Killer, a Vigilante, a Jester's haunt) are
-//! a [`Fight`] between attacker and victim; every other action, Jailer executions and Arsonist
-//! ignitions included, is a one-player [`SkillCheck`]. [`plan`] says who plays what, and
-//! [`resolve`] takes the [`Results`]:
+//! Each action that goes ahead is decided by the night's minigames (see `Game`). Every living
+//! player has a success chance for the night, their pie, which their skill checks move up or
+//! down; at the end of the night every pie is spun. Direct attacks (the Mafia's kill, a Serial
+//! Killer, a Vigilante, a Jester's haunt) are a [`Fight`] between attacker and victim first;
+//! every other action, Jailer executions and Arsonist ignitions included, is a
+//! [`SkillCheck`]: [`plan`] says which. [`resolve`] takes the [`Results`]:
 //!
-//! - A failed skill check still visits, so Lookouts see it and Veterans shoot it, but the
-//!   action does nothing and spends no uses.
-//! - A lost fight means the attack never reaches the victim. A won one only gets it there:
-//!   the victim's defense, heals, guards and traps still apply.
+//! - A skill check whose pie missed still visits, so Lookouts see it and Veterans shoot it,
+//!   but the action does nothing and spends no uses.
+//! - A lost fight means the attack never reaches the victim. A won one only gets it there if
+//!   the attacker's pie landed too, and then the victim's defense, heals, guards and traps
+//!   still apply.
 //!
-//! Results nobody reported count as a pass or a win, so a night with no minigames resolves as
-//! if everyone succeeded.
+//! The game plans the minigames as if every roleblock fails, so everyone plays all night;
+//! roleblocks are decided with everything else at the end. Results nobody reported count as a
+//! pass or a win, so a night with no minigames resolves as if everyone succeeded.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -165,6 +166,11 @@ impl Results {
     /// The reported result of a player's skill check, if there is one.
     pub fn checked(&self, player: PlayerSlot) -> Option<bool> {
         self.checks.get(&player).copied()
+    }
+
+    /// The reported result of a fight, if there is one: whether the attacker won.
+    pub fn fought(&self, attacker: PlayerSlot, victim: PlayerSlot) -> Option<bool> {
+        self.fights.get(&(attacker, victim)).copied()
     }
 
     fn passed(&self, player: PlayerSlot, unreported: bool) -> bool {

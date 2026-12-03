@@ -50,22 +50,24 @@ pub enum DayStage {
 }
 
 /// The parts of a night, always in this order and always the same length, so their timing gives
-/// nothing away. Players pick their actions while Choosing. In each later stage every living
-/// player plays one minigame: a skill check for an action played out in that stage, a fight for
-/// an attack, or a passive game for everyone else.
+/// nothing away. Players pick their actions while Choosing. In each minigame stage every living
+/// player plays one minigame: a fight for an attacker and their victim, a skill check for
+/// everyone else, each moving their pie (see [`crate::PIE_START`]). The night ends with the
+/// Spin, when every pie is spun.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NightStage {
     Choosing,
-    /// Barkeeps and Escorts. First, since a roleblock that works takes away its target's
-    /// minigames for the rest of the night.
+    /// The first minigame stage. Everyone plays a skill check.
     Roleblock,
-    /// Every other action, over [`crate::ACTION_ROUNDS`] rounds (from 1). All skill checks
-    /// are played at once in round 1, along with the fights of players who have none; a fight
-    /// whose players are busy then, like a Doctor's who is attacked, or a second attack on the
-    /// same victim, goes in a later round.
+    /// The other minigame stages, [`crate::ACTION_ROUNDS`] of them (from 1). Fights go in the
+    /// first round both fighters are free (a second attack on the same victim goes in a later
+    /// one); everyone else plays a skill check.
     Actions {
         round: u8,
     },
+    /// Every living player's pie is spun, and each is told how theirs landed. The night's
+    /// actions resolve at its end, at dawn.
+    Spin,
 }
 
 impl NightStage {
@@ -77,7 +79,8 @@ impl NightStage {
             NightStage::Actions { round } if round < crate::ACTION_ROUNDS => {
                 NightStage::Actions { round: round + 1 }
             }
-            NightStage::Actions { .. } => return None,
+            NightStage::Actions { .. } => NightStage::Spin,
+            NightStage::Spin => return None,
         })
     }
 }

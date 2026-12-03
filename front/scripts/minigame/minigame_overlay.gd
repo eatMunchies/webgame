@@ -45,6 +45,15 @@ extends SystemPanel
 ## takes from the time to play, and the time shown is the play time left,
 ## in whole seconds, held still while the countdown runs.
 ##
+## The night's success chance, the pie (ChancePie): every living player's
+## starts at 50% and each skill check moves it 10% up for a good round or
+## down for a bad one (set_pie). The first countdown of the night shows it,
+## "Ability Success Chance" over the pie and "Perform well in the mini games
+## to improve!" under it, instead of "> evaluation"; a decided check says
+## how the round moved it. At the end of the night the server spins every
+## pie and the overlay shows the wheel turning and landing where it did
+## (show_spin).
+##
 ## Keys in a fight: J or Z strikes; K or X grabs; L, C or Space guards.
 ## Everything can be tapped as well. A skill check takes its own keys.
 
@@ -66,11 +75,16 @@ const EMPTY_COLOR := Color(Tokens.SYS_TEXT, 0.15)
 ## The masked opponent's head.
 const MASK_COLOR := Tokens.SYS_SURFACE
 const RESULT_TEXT := {
-	"passed": "evaluation passed",
-	"failed": "evaluation failed. your action won't work tonight.",
+	"passed": "good round",
+	"failed": "bad round",
 	"won": "confrontation won",
 	"lost": "confrontation lost",
 }
+## The first countdown of the night, over the pie.
+const PIE_TITLE := "Ability Success Chance"
+const PIE_HINT := "Perform well in the mini games to improve!"
+## How long the wheel turns at the Spin before it comes to rest.
+const SPIN_SECONDS := 3.0
 ## How long a hit flashes, in seconds.
 const FLASH_SECONDS := 0.25
 ## How long a fight press made while busy waits to be sent.
@@ -93,7 +107,7 @@ const GUARD_COLOR := Tokens.SYS_TEXT
 var fight_source := Callable()
 ## The skill check being played, for real or for practice, or null.
 var check: SkillCheck
-## "", "skill_check", "fight" or "passive".
+## "", "skill_check", "fight", "passive", or "spin" while the pie is spun.
 var kind := ""
 var attacking := false
 ## "" while it is being played, then "passed", "failed", "won" or "lost".
@@ -101,6 +115,15 @@ var result := ""
 var rolled := false
 ## The last fight description read from fight_source.
 var fight := {}
+## The player's success chance tonight (0 to 100), or -1 outside the night's
+## minigames, and how the last round moved it (0 when it has just started).
+var pie := -1
+var pie_change := 0
+## At the Spin: whether the pie landed in its chance, and how far the wheel
+## turns to come to rest.
+var spin_success := false
+var _spin_turn := 0.0
+var _spin_start_msec := 0
 
 var _rng := RandomNumberGenerator.new()
 ## The practice game being played this night, kept (hidden) between stages
@@ -183,7 +206,48 @@ func hide_minigame() -> void:
 
 ## Whether the game is being played for practice, with nothing riding on it.
 func practicing() -> bool:
-	return kind == "passive" or (kind != "" and result != "")
+	return kind == "passive" or (kind != "" and kind != "spin" and result != "")
+
+
+## Takes the player's success chance, as GameClient.pie() describes it:
+## {chance, change}, or empty outside the night's minigames.
+func set_pie(info: Dictionary) -> void:
+	pie = info.get("chance", -1)
+	pie_change = info.get("change", 0)
+	if visible:
+		_update_text()
+		canvas.queue_redraw()
+
+
+## Shows the Spin, as GameClient.spin() describes it ({chance, success}):
+## the wheel turns and comes to rest in the chance or outside it. Showing
+## the same spin again leaves it turning.
+func show_spin(info: Dictionary) -> void:
+	if info.is_empty():
+		if kind == "spin":
+			hide_minigame()
+		return
+	if kind == "spin" and visible:
+		return
+	_start("spin")
+	pie = info["chance"]
+	spin_success = info["success"]
+	_spin_turn = ChancePie.landing_turn(pie / 100.0, spin_success, _rng.randf())
+	_spin_start_msec = Time.get_ticks_msec()
+	glitch_in()
+	visible = true
+	_update_text()
+
+
+## How far the wheel has turned, from 0 to 1, slowing to a stop.
+func spin_progress() -> float:
+	var t := clampf((Time.get_ticks_msec() - _spin_start_msec) / (SPIN_SECONDS * 1000.0), 0.0, 1.0)
+	return 1.0 - pow(1.0 - t, 3.0)
+
+
+## Whether the night's first countdown is showing the pie.
+func showing_pie_intro() -> bool:
+	return in_intro() and kind == "skill_check" and pie >= 0 and pie_change == 0
 
 
 ## Whether the countdown before a skill check or fight is still going.
@@ -347,7 +411,9 @@ func _process(delta: float) -> void:
 	fight_buttons.visible = kind == "fight" and result == "" and not in_intro()
 	# A fight runs until a knockout, so it has no clock; the guard button
 	# greys out while a guard is up or cooling down.
-	time_left.visible = not practicing() and kind != "fight"
+	time_left.visible = not practicing() and kind != "fight" and kind != "spin"
+	if kind == "spin":
+		_update_text()
 	if fight.has("you"):
 		guard_button.disabled = fight["you"].get("guard_cooldown_ms", 0) > 0
 	canvas.queue_redraw()
@@ -392,7 +458,18 @@ func _update_text() -> void:
 			title.text = "confrontation"
 		"passive":
 			title.text = check.title() if check != null else "Practice"
+		"spin":
+			title.text = "success chance"
 	result_label.text = RESULT_TEXT.get(result, "")
+	# A decided check says how it moved the pie.
+	if kind == "skill_check" and result != "" and pie >= 0:
+		result_label.text += ": success chance %d%%" % pie
+	if kind == "spin":
+		var landed := spin_progress() >= 1.0
+		result_label.text = ("success" if spin_success else "missed") if landed else "spinning..."
+		time_left.visible = false
+		title.text = title.text.to_lower()
+		return
 	var status := check.status() if check != null and kind == "skill_check" else ""
 	if result != "" and rolled:
 		result_label.text += " (rolled)"
@@ -455,12 +532,44 @@ func _on_guard_button_down() -> void:
 # ----- Drawing -----
 
 
-## The countdown, or the fight while it goes on. A skill check draws itself.
+## The countdown, the fight while it goes on, or the Spin. A skill check
+## draws itself.
 func _draw_canvas() -> void:
-	if in_intro():
+	if showing_pie_intro():
+		_draw_pie_intro()
+	elif in_intro():
 		_draw_intro()
 	elif kind == "fight" and result == "":
 		_draw_fight()
+	elif kind == "spin":
+		_draw_spin()
+
+
+## The night's first countdown: the pie as it starts, its name over it and
+## how to raise it under it.
+func _draw_pie_intro() -> void:
+	var size := canvas.size
+	var radius := minf(size.x, size.y) * 0.22
+	var center := Vector2(size.x / 2, size.y * 0.5)
+	_draw_centered(Fonts.MONO_BOLD, PIE_TITLE.to_lower(), Vector2(center.x, center.y - radius - 12),
+			Tokens.TYPE_MONO + 1, Tokens.SYS_ACCENT)
+	ChancePie.draw(canvas, center, radius, pie / 100.0)
+	_draw_centered(Fonts.MONO_BOLD, "%d%%" % pie, center, Tokens.TYPE_MONO + 1, Tokens.SYS_BG)
+	_draw_centered(Fonts.MONO, PIE_HINT.to_lower(), Vector2(center.x, center.y + radius + 9),
+			Tokens.TYPE_MONO_SMALL, Tokens.SYS_DIM)
+	var second := maxi(ceili(_intro_left()), 1)
+	_draw_centered(Fonts.MONO, str(second), Vector2(center.x, center.y + radius + 18),
+			Tokens.TYPE_MONO_SMALL, Tokens.SYS_DIM)
+
+
+## The Spin: the wheel turning under the pointer and slowing to rest.
+func _draw_spin() -> void:
+	var size := canvas.size
+	var radius := minf(size.x, size.y) * 0.3
+	var center := size / 2
+	ChancePie.draw(canvas, center, radius, pie / 100.0, _spin_turn * spin_progress())
+	_draw_centered(Fonts.MONO_BOLD, "%d%%" % pie, Vector2(center.x, center.y + radius + 8),
+			Tokens.TYPE_MONO, Tokens.SYS_TEXT)
 
 
 ## "> evaluation" or "> confrontation" over a big 3, 2, 1, each number
