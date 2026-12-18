@@ -43,7 +43,7 @@ Info:    /role   /roles   /players   /help   /quit";
 pub fn parse(line: &str, state: &State) -> Result<Command, String> {
     let line = line.trim();
     let Some(rest) = line.strip_prefix('/') else {
-        return chat(line, state);
+        return say(line, state);
     };
     let (word, args) = rest.split_once(' ').unwrap_or((rest, ""));
     let args = args.trim();
@@ -98,7 +98,10 @@ pub fn parse(line: &str, state: &State) -> Result<Command, String> {
 }
 
 /// Plain text goes to whichever channel this player can talk in right now.
-fn chat(text: &str, state: &State) -> Result<Command, String> {
+/// Says `text` as plain chat on the channel plain text goes to now (see `chat_channel`), even
+/// when it starts with `/`: for text the player didn't type as a command, like a last will
+/// posted to the chat.
+pub fn say(text: &str, state: &State) -> Result<Command, String> {
     if text.is_empty() {
         return Err(String::new());
     }
@@ -195,6 +198,16 @@ mod tests {
     #[test]
     fn plain_text_needs_a_lobby() {
         assert!(parse("hello", &State::default()).is_err());
+    }
+
+    #[test]
+    fn saying_never_runs_a_command() {
+        // A will line like "/vote 3" is said, not voted: here it gets as far as needing a lobby.
+        assert!(parse("/vote 3", &State::default()).is_ok());
+        assert_eq!(
+            say("/vote 3", &State::default()),
+            Err("Join a lobby first: /create or /join CODE.".into())
+        );
     }
 
     #[test]

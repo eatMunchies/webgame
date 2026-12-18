@@ -146,6 +146,7 @@ More components (modal, card, sheet tab) arrive with the screens that use them; 
 - The chat is the machine's log of the session, not part of Salem: glass, Plex Mono, and see-through (`LOG_GLASS_ALPHA`) so the town shows behind it on a phone. Parchment there made a phone one wall of bright paper and hid the town.
 - On a wide screen it fills the clock's column; on a phone it's a sheet over the town with a tab on its top edge.
 - Lines by kind (`Tokens.LOG_*`), at the small mono size (Plex runs large): said in light grey after the speaker's SeatBadge (7 units, the line's number dropped since the badge has it), whispers in cyan, game news in amber, the machine's own lines dim after `> `. Errors keep their `!`. Amber is the log's one color beyond the machine's cyan, so news stands out from talk.
+- Above the log, the filter row, always one line: `all` in small mono, cyan while it's the filter and fixed at the left, then each player's SeatBadge in a sideways `ScrollContainer` with no scrollbar (swipe or mouse wheel; badges pass touches on, as the wardrobe's tiles do) at 8 units on a quiet button, at least `TOUCH_MIN` tall on a touch screen. Filtered, the chosen badge stays bright and the rest fade.
 - The box is the glass's boxed field; Send is the envelope icon (dim, cyan on hover), not a primary button, since Start game is the screen's primary action.
 - The Last will and role buttons under the roster are stamped paper buttons with the woodcut will and role icons.
 
@@ -172,7 +173,7 @@ The machine's menus, laid out in 1280x720 units (`UiTheme.system(4)`). Behind th
 
 ### The text box
 
-A Modal in the upper middle (clear of a phone's keyboard), 220 units wide at most: the title in IM Fell, the paper's ruled field (wax when focused, a thick wax caret that doesn't blink), then Paste (a quiet button with the paste icon, when asked for), Cancel (quiet) and the confirm as a wax seal ("Send", "Save", "Join"). On the machine's screens the same on glass, with a cyan primary.
+A Modal in the upper middle (clear of a phone's keyboard), 220 units wide at most: the title in IM Fell, the paper's ruled field (wax when focused, a thick wax caret that doesn't blink), then Paste (a quiet button with the paste icon, when asked for) or the prompt's own quiet button (the will's Paste to chat, with the same icon), Cancel (quiet) and the confirm as a wax seal ("Send", "Save", "Join"). On the machine's screens the same on glass, with a cyan primary.
 
 ### The briefing
 

@@ -10,5 +10,5 @@ mod commands;
 mod state;
 
 pub use actions::Action;
-pub use commands::{Command, HELP, chat_channel, parse};
+pub use commands::{Command, HELP, chat_channel, parse, say};
 pub use state::{Choices, CurrentMinigame, State, cause};

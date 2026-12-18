@@ -9,9 +9,10 @@ extends Modal
 ##
 ## `ask()` opens it with a title, the text to start from, and a callback
 ## that gets the text when the player confirms; Cancel, Escape or a tap on
-## the dimmed backdrop closes it without calling back. Multiline prompts (the
-## will) have a Paste button, which reads the clipboard (on the web it asks
-## the browser, which may ask the player first).
+## the dimmed backdrop closes it without calling back. A prompt can have a
+## Paste button, which reads the clipboard (on the web it asks the browser,
+## which may ask the player first), or a quiet button of its own that hands
+## over the text like the confirm does (the will's Paste to chat).
 ##
 ## `attach()` makes a LineEdit open the prompt when tapped on a touch screen,
 ## instead of taking the keyboard where it sits.
@@ -50,6 +51,9 @@ var _title := Label.new()
 var _line := LineEdit.new()
 var _multi := TextEdit.new()
 var _paste := Button.new()
+## The prompt's own quiet button (the `action` option), and what it calls.
+var _action := Button.new()
+var _on_action := Callable()
 var _confirm := Button.new()
 var _on_done := Callable()
 ## Kept while the browser reads the clipboard, which calls it back later.
@@ -102,6 +106,11 @@ func _ready() -> void:
 	_paste.focus_mode = Control.FOCUS_NONE
 	_paste.pressed.connect(_on_paste_pressed)
 	buttons.add_child(_paste)
+	_action.theme_type_variation = "QuietButton"
+	_action.add_theme_constant_override("icon_max_width", PASTE_ICON)
+	_action.focus_mode = Control.FOCUS_NONE
+	_action.pressed.connect(_finish.bind(true))
+	buttons.add_child(_action)
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	buttons.add_child(spacer)
@@ -118,9 +127,11 @@ func _ready() -> void:
 
 
 ## Opens the prompt. `on_done` gets the text when the player confirms.
-## Options: `multiline` (a box for several lines), `paste` (a Paste button,
-## on by default for multiline), `confirm` (the confirm button's text, "Send"
-## by default) and `placeholder`.
+## Options: `multiline` (a box for several lines), `paste` (a Paste button
+## that reads the clipboard), `action` (a quiet button of the prompt's own:
+## `{"text", "icon", "on_press"}`, where `on_press` gets the text and the
+## prompt closes), `confirm` (the confirm button's text, "Send" by default)
+## and `placeholder`.
 func ask(title: String, text: String, on_done: Callable, options := {}) -> void:
 	var multiline: bool = options.get("multiline", false)
 	_title.text = title
@@ -128,7 +139,12 @@ func ask(title: String, text: String, on_done: Callable, options := {}) -> void:
 	_confirm.text = options.get("confirm", "Send")
 	_line.visible = not multiline
 	_multi.visible = multiline
-	_paste.visible = options.get("paste", multiline)
+	_paste.visible = options.get("paste", false)
+	var action: Dictionary = options.get("action", {})
+	_action.visible = not action.is_empty()
+	_action.text = action.get("text", "")
+	_action.icon = Icons.get_icon(action["icon"]) if action.has("icon") else null
+	_on_action = action.get("on_press", Callable())
 	var box: Control = _multi if multiline else _line
 	box.set("text", text)
 	box.set("placeholder_text", options.get("placeholder", ""))
@@ -146,6 +162,7 @@ func close() -> void:
 	_line.release_focus()
 	_multi.release_focus()
 	_on_done = Callable()
+	_on_action = Callable()
 	super()
 
 
@@ -178,9 +195,11 @@ func attach(field: LineEdit, title: String, submit := false, options := {}) -> v
 				"paste": options.get("paste", false)}))
 
 
-func _finish() -> void:
+## Closes and hands the text to the confirm's callback, or with `action` to
+## the prompt's own button's.
+func _finish(action := false) -> void:
 	var text: String = _multi.text if _multi.visible else _line.text
-	var done := _on_done
+	var done := _on_action if action else _on_done
 	close()
 	if done.is_valid():
 		done.call(text)
