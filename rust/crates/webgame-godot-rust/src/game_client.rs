@@ -354,6 +354,21 @@ impl GameClient {
         GString::new()
     }
 
+    /// Says `line` as plain chat, on the channel plain typed text would go to, even when it
+    /// starts with `/`: the Last will box's Paste to chat sends the will's lines this way.
+    /// Returns "" when it was sent, or a message saying what was wrong.
+    #[func]
+    fn say(&mut self, line: GString) -> GString {
+        match webgame_client::say(line.to_string().trim(), &self.state) {
+            Ok(Command::Send(message)) => {
+                self.send(message);
+                GString::new()
+            }
+            Ok(_) => GString::new(),
+            Err(err) => text(err),
+        }
+    }
+
     /// Puts the client in a canned game state, for the style gallery: a lobby, a day, a night,
     /// as player 1 (or a late spectator) would see it, built by running the real game rules
     /// (see fixtures.rs). Anything the client knew before is dropped first; `reset` only does

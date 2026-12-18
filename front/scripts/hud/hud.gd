@@ -32,7 +32,7 @@ extends Control
 ##
 ## Typing goes through one TextPrompt, a box in the upper middle of the
 ## screen, clear of a phone's keyboard: whispering from the roster, writing
-## the last will (with Paste), and on a touch screen the chat's own box.
+## the last will (with Paste to chat), and on a touch screen the chat's own box.
 ##
 ## Each panel carries its own layer's theme (UiTheme.paper() or
 ## UiTheme.system(), see docs/DESIGN.md); the HUD's own is the paper one,
@@ -63,6 +63,9 @@ const ROW_ICON := 11
 const BRIEFING_DOT := 2.0
 const WILL_TITLE := "Last will"
 const WILL_PLACEHOLDER := "Everyone reads this when you die. N1: checked 3, not suspicious"
+## The longest chat message the server takes (MAX_CHAT_LEN in webgame-protocol).
+## A will can be longer (MAX_WILL_LEN), so Paste to chat splits its lines.
+const CHAT_LIMIT := 300
 
 @onready var shell: AspectFlowContainer = %Shell
 @onready var info: PanelContainer = %Info
@@ -448,10 +451,48 @@ func _update_will_button() -> void:
 
 
 func _open_will() -> void:
-	prompt.ask(WILL_TITLE, Session.client.last_will(), func(text: String) -> void:
-		Session.client.set_last_will(text.strip_edges())
-		Session.add_log_line("Your last will is saved.", Session.LINE_GAME),
-		{"multiline": true, "confirm": "Save", "placeholder": WILL_PLACEHOLDER})
+	prompt.ask(WILL_TITLE, Session.client.last_will(), _save_will,
+		{"multiline": true, "confirm": "Save", "placeholder": WILL_PLACEHOLDER,
+			"action": {"text": "Paste to chat", "icon": "paste", "on_press": _paste_will_to_chat}})
+
+
+func _save_will(text: String) -> void:
+	Session.client.set_last_will(text.strip_edges())
+	Session.add_log_line("Your last will is saved.", Session.LINE_GAME)
+
+
+## Saves the will as written in the box and says it in the chat, a message
+## per line, so the table can read a claim without waiting for a death.
+## Lines starting with `/` are said too, never run as commands.
+func _paste_will_to_chat(text: String) -> void:
+	_save_will(text)
+	var messages := chat_messages(text)
+	if messages.is_empty():
+		Session.add_log_line("! Your last will is empty.")
+		return
+	for message in messages:
+		var error: String = Session.client.say(message)
+		if error != "":
+			Session.add_log_line("! " + error)
+			return
+
+
+## Splits `text` into chat messages: one per non-empty line, and a line
+## longer than CHAT_LIMIT split between words (or mid-word, for a word that
+## long).
+static func chat_messages(text: String) -> PackedStringArray:
+	var messages := PackedStringArray()
+	for raw in text.split("\n"):
+		var line := raw.strip_edges()
+		while line.length() > CHAT_LIMIT:
+			var cut := line.rfind(" ", CHAT_LIMIT)
+			if cut <= 0:
+				cut = CHAT_LIMIT
+			messages.append(line.substr(0, cut).strip_edges())
+			line = line.substr(cut).strip_edges()
+		if line != "":
+			messages.append(line)
+	return messages
 
 
 ## Opens the prompt to whisper to player `number`, and sends what's typed.

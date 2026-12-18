@@ -1,7 +1,7 @@
 extends GalleryPage
 
 ## The modals: the text box (a whisper on one line, the last will on
-## several, and the same box on the machine's glass for its screens) and the
+## several with Paste to chat, and the same box on the machine's glass for its screens) and the
 ## role card (a Town, a Mafia and a Neutral role, and a spectator's). Each
 ## over a dimmed stand-in for the town.
 
@@ -39,7 +39,9 @@ func build(stage: Control, variant: String) -> void:
 			prompt.ask("Last will", "N1: checked 3 Cleo, suspicious!\nN2: checked 5 Eve, not suspicious",
 					func(_t: String) -> void: pass,
 					{"multiline": true, "confirm": "Save",
-						"placeholder": "Everyone reads this when you die."})
+						"placeholder": "Everyone reads this when you die.",
+						"action": {"text": "Paste to chat", "icon": "paste",
+							"on_press": func(_t: String) -> void: pass}})
 		"machine":
 			prompt.ask("session key", "WTCH92", func(_t: String) -> void: pass,
 					{"paste": true, "confirm": "join"})

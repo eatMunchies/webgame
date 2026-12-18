@@ -20,6 +20,13 @@ extends SystemPanel
 ## actions; `/help` lists them. Press Enter to start typing and Enter again
 ## to send; Escape goes back to walking. On a touch screen, tapping the box
 ## opens the HUD's TextPrompt instead, clear of the keyboard.
+##
+## Above the log, a row of chips filters it by player: `all`, then each
+## player's SeatBadge. Tapping a badge shows only that player's lines (what
+## they said and whispered to you), the other badges fade, and tapping it
+## again, or `all`, shows everything. `all` stays put at the left, and the
+## badges scroll sideways when they don't fit (a swipe that starts on a
+## badge scrolls too).
 
 ## A line was added to the log.
 signal line_added
@@ -35,6 +42,15 @@ const KIND_COLORS := {
 const BADGE_HEIGHT := 7.0
 ## The send icon, in units.
 const SEND_ICON := 11
+## The filter chips' badges, in units; a chip is at least TOUCH_MIN tall on
+## a touch screen, so a finger can hit one.
+const CHIP_BADGE := 8.0
+## The `all` chip's text, and the filter's, when off.
+const ALL := "all"
+const NO_FILTER := -1
+## How far a finger moves on the chips before it scrolls them instead of
+## tapping one, in pixels (as the wardrobe's rows).
+const SCROLL_DEADZONE := 12
 
 ## A chat line's "Name (N):" at its start.
 static var _SPEAKER_NUMBER := RegEx.create_from_string("^([^\\n]*?) \\(\\d+\\):")
@@ -42,6 +58,18 @@ static var _SPEAKER_NUMBER := RegEx.create_from_string("^([^\\n]*?) \\(\\d+\\):"
 ## Set by the style gallery, so the panel shows only the lines it's given
 ## (show_lines).
 var preview := false
+## The lot whose lines the log shows, or NO_FILTER for every line.
+var filter_lot := NO_FILTER
+## Every line the log has been given, each {text, kind, lot}, so a filter
+## can show them again.
+var _lines: Array[Dictionary] = []
+## The row of filter chips above the log: `all`, then the badges' chips (by
+## lot) in a sideways scroll.
+var filter_row := HBoxContainer.new()
+var chip_scroll := ScrollContainer.new()
+var _chip_box := HBoxContainer.new()
+var _all_chip := Button.new()
+var _chips := {}
 
 @onready var log_view: RichTextLabel = %Log
 @onready var input: LineEdit = %Input
@@ -80,10 +108,13 @@ func _ready() -> void:
 	send_button.add_theme_color_override("icon_normal_color", Tokens.SYS_DIM)
 	for state in ["icon_hover_color", "icon_pressed_color"]:
 		send_button.add_theme_color_override(state, Tokens.SYS_ACCENT)
+	_add_filter_row()
 	if preview:
 		return
 	show_lines(Session.log_lines)
 	Session.log_line.connect(_add_line)
+	Session.lobby_changed.connect(_show_lobby_seats)
+	_show_lobby_seats()
 	# Wired here rather than in hud.tscn: the HUD moves this panel between
 	# screen shapes, and a scene connection is lost when its node path changes,
 	# which once left Enter, Send and the touch prompt sending nothing.
@@ -113,10 +144,123 @@ func show_lines(lines: Array) -> void:
 		_add_line(line["text"], line["kind"], line["lot"])
 
 
-## Adds one line to the log, a player's chat line led by their SeatBadge.
+## Shows only player `lot`'s lines, or every line with NO_FILTER.
+func set_filter(lot: int) -> void:
+	filter_lot = lot
+	_style_chips()
+	log_view.clear()
+	for line in _lines:
+		if _shows(line["lot"]):
+			_render(line["text"], line["kind"], line["lot"])
+
+
+## Puts a chip in the filter row for each seat: Dictionaries of `lot` and
+## `alive`, in lot order. The filter is dropped if its player is gone. The
+## row hides while there's nobody to filter by.
+func show_seats(seats: Array) -> void:
+	for chip in _chips.values():
+		chip.queue_free()
+	_chips.clear()
+	for seat: Dictionary in seats:
+		var lot: int = seat["lot"]
+		var chip := _make_chip(lot, seat.get("alive", true))
+		_chip_box.add_child(chip)
+		_chips[lot] = chip
+	filter_row.visible = not seats.is_empty()
+	if filter_lot != NO_FILTER and not _chips.has(filter_lot):
+		set_filter(NO_FILTER)
+	else:
+		_style_chips()
+
+
+func _show_lobby_seats() -> void:
+	var seats := []
+	for player in Session.players:
+		seats.append({"lot": player.lot, "alive": player.alive})
+	show_seats(seats)
+
+
+func _add_filter_row() -> void:
+	filter_row.name = "FilterRow"
+	filter_row.add_theme_constant_override("separation", Tokens.SPACE_XS)
+	filter_row.visible = false
+	$Rows.add_child(filter_row)
+	$Rows.move_child(filter_row, 0)
+	_all_chip.text = ALL
+	_all_chip.theme_type_variation = "QuietButton"
+	_all_chip.focus_mode = Control.FOCUS_NONE
+	_all_chip.tooltip_text = "Show every line"
+	_all_chip.add_theme_font_size_override("font_size", Tokens.TYPE_MONO_SMALL)
+	_all_chip.pressed.connect(set_filter.bind(NO_FILTER))
+	filter_row.add_child(_all_chip)
+	chip_scroll.name = "ChipScroll"
+	chip_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chip_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	chip_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	chip_scroll.scroll_deadzone = SCROLL_DEADZONE
+	_chip_box.add_theme_constant_override("separation", Tokens.SPACE_XS)
+	chip_scroll.add_child(_chip_box)
+	filter_row.add_child(chip_scroll)
+
+
+## A chip: player `lot`'s SeatBadge on a quiet button (faded for the dead);
+## a tap filters by them, or with them already the filter, shows all again.
+func _make_chip(lot: int, alive: bool) -> Button:
+	var chip := Button.new()
+	chip.theme_type_variation = "QuietButton"
+	chip.focus_mode = Control.FOCUS_NONE
+	# A button stops touches by default, so a swipe starting on a badge
+	# wouldn't scroll the row; the scroll cancels the press once it moves.
+	chip.mouse_filter = Control.MOUSE_FILTER_PASS
+	chip.tooltip_text = "Show only %d's lines" % (lot + 1)
+	var badge := SeatBadge.new()
+	badge.number = lot + 1
+	badge.faded = not alive
+	badge.custom_minimum_size = Vector2(SeatBadge.width_for(lot + 1, CHIP_BADGE), CHIP_BADGE)
+	var middle := CenterContainer.new()
+	middle.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	middle.set_anchors_preset(Control.PRESET_FULL_RECT)
+	middle.add_child(badge)
+	chip.add_child(middle)
+	var tall := float(Tokens.TOUCH_MIN) if TextPrompt.touch else CHIP_BADGE + Tokens.SPACE_XS
+	chip.custom_minimum_size = Vector2(badge.custom_minimum_size.x + Tokens.SPACE_XS, tall)
+	chip.set_meta("alive", alive)
+	chip.pressed.connect(func() -> void:
+		set_filter(NO_FILTER if filter_lot == lot else lot))
+	return chip
+
+
+## The chosen chip stays bright and the rest fade; `all` is cyan while it's
+## the filter.
+func _style_chips() -> void:
+	var accent := Tokens.SYS_ACCENT if filter_lot == NO_FILTER else Tokens.SYS_DIM
+	_all_chip.add_theme_color_override("font_color", accent)
+	for lot: int in _chips:
+		var badge: SeatBadge = _chips[lot].get_child(0).get_child(0)
+		var chosen := filter_lot == NO_FILTER or filter_lot == lot
+		badge.faded = not chosen or not _chips[lot].get_meta("alive")
+		badge.modulate.a = 1.0 if chosen else 0.6
+
+
+## Adds one line to the log, and shows it unless the filter hides it.
+func _add_line(text: String, kind: String, lot := -1) -> void:
+	_lines.append({"text": text, "kind": kind, "lot": lot})
+	if _lines.size() > Session.MAX_LOG_LINES:
+		_lines.pop_front()
+	if _shows(lot):
+		_render(text, kind, lot)
+	line_added.emit()
+
+
+## Whether the filter lets through a line from `lot` (-1 for none).
+func _shows(lot: int) -> bool:
+	return filter_lot == NO_FILTER or lot == filter_lot
+
+
+## Writes one line into the log, a player's chat line led by their SeatBadge.
 ## Lines are added as plain text, never BBCode, because they include what
 ## other players typed.
-func _add_line(text: String, kind: String, lot := -1) -> void:
+func _render(text: String, kind: String, lot: int) -> void:
 	if lot >= 0:
 		# "Bram (2): hi" reads "Bram: hi" after the badge, which has the 2.
 		text = _SPEAKER_NUMBER.sub(text, "$1:", false)
@@ -130,7 +274,6 @@ func _add_line(text: String, kind: String, lot := -1) -> void:
 	log_view.add_text(text)
 	log_view.pop()
 	log_view.newline()
-	line_added.emit()
 
 
 func _send() -> void:
